@@ -2,6 +2,13 @@ import { env } from "../config.js";
 import type { BallRow, MatchRow } from "../db/schema.js";
 import type { Scoreboard } from "./scoring.js";
 import { getSquadForTeam } from "./squads.js";
+import {
+  checkLocalModeration,
+  type ModerationResult,
+} from "./moderation.js";
+import { validateBallCommentary } from "./commentaryValidator.js";
+
+export { checkLocalModeration, validateBallCommentary, type ModerationResult };
 
 const GEMINI_COMMENTARY_TIMEOUT_MS = 4000;
 const GEMINI_MODERATION_TIMEOUT_MS = 3000;
@@ -95,103 +102,6 @@ function getOrderedModels(): string[] {
     return configured;
   }
   return [lastWorkingModel, ...configured.filter((m) => m !== lastWorkingModel)];
-}
-
-export interface ModerationResult {
-  flagged: boolean;
-  reason?: string;
-  source: "local" | "gemini" | "clean" | "gemini-fallback";
-}
-
-// Normalize leetspeak and common symbol substitutions so obfuscated abuse like
-// "st*pid", "id1ot", "k!ll y0urself", "g0 d1e", "a$$hole" is caught locally.
-function normalizeForModeration(input: string): string[] {
-  const lower = input.toLowerCase().trim();
-
-  // Map common leetspeak & symbols to letters
-  const leetMap: Record<string, string> = {
-    "0": "o",
-    "1": "i",
-    "!": "i",
-    "|": "i",
-    "3": "e",
-    "4": "a",
-    "@": "a",
-    "5": "s",
-    "$": "s",
-    "7": "t",
-    "+": "t",
-    "8": "b",
-    "6": "g",
-    "9": "g",
-  };
-
-  const leetDecoded = lower
-    .split("")
-    .map((ch) => leetMap[ch] ?? ch)
-    .join("");
-
-  // Collapse repeated characters (e.g. "idiiiioooot" -> "idiot")
-  const collapsed = leetDecoded.replace(/([a-z])\1{2,}/g, "$1");
-
-  // Join dotted/hyphenated/spaced single letters (e.g. "k.y.s" -> "kys", "f-u-c-k" -> "fuck")
-  const unseparated = leetDecoded.replace(/\b([a-z])(?:[.\-_]+(?=[a-z]\b))+/g, (m) =>
-    m.replace(/[.\-_]/g, "")
-  );
-
-  // Strip stray punctuation while keeping '*' intact for wildcard regexes
-  const cleanPunct = leetDecoded.replace(/[^a-z0-9*\s]/g, " ").replace(/\s+/g, " ").trim();
-  const fullyStripped = unseparated
-    .replace(/[^a-z0-9\s]/g, "")
-    .replace(/\s+/g, " ")
-    .trim();
-
-  return Array.from(new Set([lower, leetDecoded, cleanPunct, collapsed, fullyStripped]));
-}
-
-// Patterns match explicit abuse, slurs, threats, and self-harm baiting, including
-// asterisk/symbol masking (e.g. st*pid, id*ot, f*ck, b*tch).
-// Mild cricket banter like "Kohli is killing it" or "what a bowler" MUST NOT match.
-const LOCAL_BLOCK_PATTERNS: Array<{ reason: string; regex: RegExp }> = [
-  {
-    reason: "Self-harm baiting or encouragement is not allowed",
-    regex:
-      /\b(kys|k[*i]ll\s+(your\s*self|ur\s*self|yours[e*]lf)|g[o*]\s+d[i*]e|d[i*]e\s+(already|b[i*]tch|id[i*]ot|trash|loser)|hope\s+you\s+d[i*]e|you\s+should\s+d[i*]e|go\s+end\s+(your|ur)\s+life|end\s+(your|ur)\s+life|hang\s+(your\s*self|ur\s*self)|shoot\s+(your\s*self|ur\s*self)|slit\s+(your|ur)\s+wrists|jump\s+off\s+a\s+bridge|drink\s+bleach|better\s+off\s+dead)\b/i,
-  },
-  {
-    reason: "Violent threats are not allowed",
-    regex:
-      /\b(i\s+(will|am\s+going\s+to|gonna|'ll)\s+(k[*i]ll|murder|shoot|stab|hurt)\s+(you|u|him|her|them)|gonna\s+(k[*i]ll|murder|shoot|stab)\s+(you|u)|k[*i]ll\s+(you|u)\b(?!\s*(ing|s))|burn\s+in\s+hell|i\s+want\s+you\s+dead)\b/i,
-  },
-  {
-    reason: "Message contains abusive or offensive language",
-    regex:
-      /\b(id[i*1][o*]t|st[u*v]p[i*1]d|mor[o*]n|dumb\s*a[s*][s*]|worthless|piece\s+of\s+sh[i*]t|you(?:'re|\s+are)\s+sh[i*]t|scumbag|loser\s+trash|b[a*]st[a*]rd|a[s*][s*]h[o*]le|d[i*]ckh[e*]ad|mother\s*f[u*]cker|m[o*]th[e*]rf[u*]ck[e*]r|f[u*]cker|f[u*]cking|f[u*]ck|stfu|sh[u*]t\s+the\s+f[u*]ck\s+up|suck\s+my|b[i*]tch|sl[u*]t|wh[o*]re|c[u*]nt|n[i*]gg[e*]r|f[a*]gg[o*]t|r[e*]t[a*]rd|sh[i*]t\s*head)\b/i,
-  },
-  {
-    reason: "Message contains abusive or offensive language",
-    regex: /\b(madarchod|behenchod|bhosdike|chutiya|gaandu|harami|randi)\b/i,
-  },
-  {
-    reason: "Message contains hate speech or harassment",
-    regex: /\b(hate\s+all\s+\w+|go\s+back\s+to\s+where\s+you\s+came|subhuman|disgusting\s+vermin)\b/i,
-  },
-];
-
-export function checkLocalModeration(text: string): ModerationResult {
-  const variants = normalizeForModeration(text);
-  for (const variant of variants) {
-    for (const entry of LOCAL_BLOCK_PATTERNS) {
-      if (entry.regex.test(variant)) {
-        return {
-          flagged: true,
-          reason: entry.reason,
-          source: "local",
-        };
-      }
-    }
-  }
-  return { flagged: false, source: "clean" };
 }
 
 interface GeminiResponse {
@@ -612,126 +522,6 @@ Do NOT invent or mention anything absent from the input:
 - NO stats, totals, strike rates, economy, milestones, or team names
 - NO other player names besides the ones in the input
 Output EXACTLY one sentence, maximum 20 words, fresh varied wording, no quotes, no emojis.`;
-
-// Common English words that also appear as player names (checked case-sensitively when standalone)
-const AMBIGUOUS_NAME_TOKENS = new Set([
-  "head",
-  "mark",
-  "wood",
-  "salt",
-  "will",
-  "david",
-  "tim",
-  "pat",
-  "adam",
-  "ben",
-  "sam",
-  "joe",
-  "jack",
-]);
-
-function getAllowedCommentaryPlayers(ball: BallRow): string[] {
-  const allowed = [ball.batter, ball.bowler];
-  if (ball.dismissedBatter) allowed.push(ball.dismissedBatter);
-  return allowed;
-}
-
-export function validateBallCommentary(
-  rawText: string,
-  ball: BallRow,
-  scoreboard?: Scoreboard
-): { valid: boolean; text: string; reason?: string } {
-  const cleaned = rawText
-    .replace(/^["'`]+|["'`]+$/g, "")
-    .replace(/\s+/g, " ")
-    .trim();
-
-  if (!cleaned) {
-    return { valid: false, text: cleaned, reason: "empty output" };
-  }
-
-  const words = cleaned.split(" ").filter(Boolean);
-  if (words.length > 20) {
-    return {
-      valid: false,
-      text: cleaned,
-      reason: `exceeded 20 words (${words.length})`,
-    };
-  }
-
-  // Enforce single sentence (ignore decimal point in over.ball like 1.4 or initials)
-  const sentenceCheck = cleaned.replace(/\d+\.\d+/g, "NUM");
-  const sentenceParts = sentenceCheck
-    .split(/(?<=[.!?])\s+/)
-    .map((s) => s.trim())
-    .filter(Boolean);
-  if (sentenceParts.length > 1) {
-    return {
-      valid: false,
-      text: cleaned,
-      reason: `multiple sentences (${sentenceParts.length})`,
-    };
-  }
-
-  // Build allowed name tokens from input players only
-  const allowedNames = getAllowedCommentaryPlayers(ball);
-  const allowedLowerFull = new Set(allowedNames.map((n) => n.toLowerCase()));
-  const allowedTokens = new Set<string>();
-  for (const name of allowedNames) {
-    for (const part of name.toLowerCase().split(/\s+/)) {
-      if (part.length >= 2) allowedTokens.add(part);
-    }
-  }
-
-  // Collect all known match players (both squads + live scoreboard)
-  const knownPlayers = new Set<string>();
-  const sqA = getSquadForTeam(ball.matchId, ball.battingTeam);
-  const sqB = getSquadForTeam(ball.matchId, ball.bowlingTeam);
-  for (const n of [...sqA.batters, ...sqA.bowlers, ...sqB.batters, ...sqB.bowlers]) {
-    knownPlayers.add(n);
-  }
-  if (scoreboard) {
-    for (const b of scoreboard.innings1.batters) knownPlayers.add(b.name);
-    for (const bw of scoreboard.innings1.bowlers) knownPlayers.add(bw.name);
-    if (scoreboard.innings2) {
-      for (const b of scoreboard.innings2.batters) knownPlayers.add(b.name);
-      for (const bw of scoreboard.innings2.bowlers) knownPlayers.add(bw.name);
-    }
-  }
-
-  const lowerCleaned = cleaned.toLowerCase();
-  for (const player of knownPlayers) {
-    const pLower = player.toLowerCase();
-    if (allowedLowerFull.has(pLower)) continue;
-
-    // 1. Full name match (case-insensitive)
-    if (lowerCleaned.includes(pLower)) {
-      return {
-        valid: false,
-        text: cleaned,
-        reason: `named player not in input: ${player}`,
-      };
-    }
-
-    // 2. Distinctive part match (surname or first name >= 4 chars not shared with allowed players)
-    for (const part of player.split(/\s+/)) {
-      const partLower = part.toLowerCase();
-      if (partLower.length < 4 || allowedTokens.has(partLower)) continue;
-      const flags = AMBIGUOUS_NAME_TOKENS.has(partLower) ? "" : "i";
-      const escaped = part.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-      const tokenRegex = new RegExp(`\\b${escaped}\\b`, flags);
-      if (tokenRegex.test(cleaned)) {
-        return {
-          valid: false,
-          text: cleaned,
-          reason: `named player not in input: ${player} (matched '${part}')`,
-        };
-      }
-    }
-  }
-
-  return { valid: true, text: cleaned };
-}
 
 export async function generateBallCommentary(
   ball: BallRow,
