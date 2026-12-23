@@ -177,7 +177,16 @@ export default function App() {
     let cancelled = false;
     let ws: WebSocket | null = null;
     let reconnectTimer: number | null = null;
+    let replayRefreshTimer: number | null = null;
     let retryDelay = 1000;
+
+    const scheduleScoreboardRefresh = (matchId: string) => {
+      if (replayRefreshTimer !== null) window.clearTimeout(replayRefreshTimer);
+      replayRefreshTimer = window.setTimeout(() => {
+        replayRefreshTimer = null;
+        if (!cancelled) void refreshScoreboard(matchId);
+      }, 300);
+    };
 
     setBalls([]);
     setLatestBall(null);
@@ -251,8 +260,8 @@ export default function App() {
                 )
               );
             } else {
-              // During initial replay, refresh scoreboard once after burst settles
-              void refreshScoreboard(activeMatchId);
+              // During initial replay, debounce scoreboard refresh once after the burst settles
+              scheduleScoreboardRefresh(activeMatchId);
             }
           } else if (msg.type === "commentary" && typeof msg.seq === "number") {
             const seqNum = msg.seq;
@@ -319,6 +328,7 @@ export default function App() {
     return () => {
       cancelled = true;
       if (reconnectTimer !== null) window.clearTimeout(reconnectTimer);
+      if (replayRefreshTimer !== null) window.clearTimeout(replayRefreshTimer);
       ws?.close();
     };
   }, [activeMatchId, refreshLeaderboard, refreshScoreboard]);
@@ -327,23 +337,23 @@ export default function App() {
     matches.find((m) => m.id === activeMatchId) ??
     ({
       id: activeMatchId,
-      title: "India vs Australia — Live Thriller",
-      shortTitle: "IND vs AUS",
-      teamA: "India",
-      teamAShort: "IND",
-      teamB: "Australia",
-      teamBShort: "AUS",
+      title: "Loading match...",
+      shortTitle: activeMatchId.toUpperCase(),
+      teamA: scoreboard?.battingTeam ?? "Team A",
+      teamAShort: scoreboard?.battingTeam?.slice(0, 3).toUpperCase() ?? "TMA",
+      teamB: scoreboard?.bowlingTeam ?? "Team B",
+      teamBShort: scoreboard?.bowlingTeam?.slice(0, 3).toUpperCase() ?? "TMB",
       format: "T6",
-      oversPerInnings: 6,
-      venue: "Wankhede Stadium, Mumbai",
-      status: "live",
+      oversPerInnings: scoreboard?.oversPerInnings ?? 6,
+      venue: "",
+      status: scoreboard?.status ?? "live",
       tossInfo: "",
-      currentCycle: 1,
-      currentInnings: 1,
+      currentCycle: scoreboard?.cycle ?? 1,
+      currentInnings: scoreboard?.currentInnings ?? 1,
       lastSeq: lastSeq,
-      resultText: null,
-      simulatorRunning: true,
-      wsViewers: 1,
+      resultText: scoreboard?.resultText ?? null,
+      simulatorRunning: false,
+      wsViewers: 0,
       score: scoreboard
         ? {
             battingTeam: scoreboard.battingTeam,
@@ -406,7 +416,13 @@ export default function App() {
             {/* WS Live status pill */}
             <div
               role="status"
-              aria-label={wsStatus === "live" ? "Live, connected" : "Reconnecting"}
+              aria-label={
+                wsStatus === "live"
+                  ? "Live, connected"
+                  : wsStatus === "connecting"
+                  ? "Connecting"
+                  : "Reconnecting"
+              }
               className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-mono font-semibold ${
                 wsStatus === "live"
                   ? "border-turf-500/35 bg-turf-500/10 text-turf-400"
@@ -419,7 +435,11 @@ export default function App() {
                 <WifiOff className="h-3 w-3 animate-pulse" aria-hidden="true" />
               )}
               <span className={wsStatus === "live" ? "hidden sm:inline" : "inline"}>
-                {wsStatus === "live" ? "WS Live" : "Reconnecting"}
+                {wsStatus === "live"
+                  ? "WS Live"
+                  : wsStatus === "connecting"
+                  ? "Connecting"
+                  : "Reconnecting"}
               </span>
               {lastSeq > 0 && <span className="opacity-80">#{lastSeq}</span>}
             </div>

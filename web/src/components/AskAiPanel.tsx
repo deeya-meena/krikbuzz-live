@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import { Loader2, Send, Sparkles } from "lucide-react";
 import { api, ApiError } from "../api";
 
@@ -21,6 +21,12 @@ export function AskAiPanel({ matchId }: { matchId: string }) {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [history, setHistory] = useState<QaEntry[]>([]);
+
+  useEffect(() => {
+    setHistory([]);
+    setError(null);
+    setQuestion("");
+  }, [matchId]);
 
   async function ask(rawQuestion: string) {
     const q = rawQuestion.trim();

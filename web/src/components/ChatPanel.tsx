@@ -119,7 +119,7 @@ export function ChatPanel({
             {errorBanner.status === 429
               ? "Slow down, max 5 messages per 10 seconds"
               : errorBanner.status === 422
-              ? "That message was blocked by moderation"
+              ? errorBanner.message || "That message was blocked by moderation"
               : errorBanner.message}
           </span>
         </div>

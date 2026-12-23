@@ -165,6 +165,7 @@ export interface LeaderboardEntry {
   name: string;
   points: number;
   correctPredictions: number;
+  partialPredictions?: number;
   totalPredictions: number;
   accuracy: number;
 }

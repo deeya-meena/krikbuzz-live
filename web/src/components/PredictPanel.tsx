@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { CheckCircle2, Clock, Trophy, XCircle, Zap } from "lucide-react";
 import { api, ApiError } from "../api";
 import type {
@@ -54,8 +54,15 @@ export function PredictPanel({
     text: string;
   } | null>(null);
   const [myPredictions, setMyPredictions] = useState<Prediction[]>([]);
+  const userTouchedRef = useRef(false);
 
   useEffect(() => {
+    userTouchedRef.current = false;
+    setFeedback(null);
+  }, [matchId]);
+
+  useEffect(() => {
+    if (userTouchedRef.current) return;
     setInnings(suggestedInnings);
     setOver(suggestedOver);
   }, [matchId, suggestedInnings, suggestedOver]);
@@ -90,6 +97,7 @@ export function PredictPanel({
           res.note ??
           `Locked in ${bucket} runs for Innings ${innings}, Over ${over}!`,
       });
+      userTouchedRef.current = false;
       const mine = await api.getMyPredictions(matchId, token);
       setMyPredictions(mine.predictions);
       onRefreshLeaderboard();
@@ -129,7 +137,10 @@ export function PredictPanel({
             </span>
             <select
               value={innings}
-              onChange={(e) => setInnings(Number(e.target.value))}
+              onChange={(e) => {
+                userTouchedRef.current = true;
+                setInnings(Number(e.target.value));
+              }}
               className="mt-1 w-full rounded-lg border border-pitch-700 bg-pitch-950 px-3 py-2 text-sm font-mono text-white focus:border-turf-400 focus:outline-none"
             >
               <option value={1}>Innings 1</option>
@@ -142,7 +153,10 @@ export function PredictPanel({
             </span>
             <select
               value={over}
-              onChange={(e) => setOver(Number(e.target.value))}
+              onChange={(e) => {
+                userTouchedRef.current = true;
+                setOver(Number(e.target.value));
+              }}
               className="mt-1 w-full rounded-lg border border-pitch-700 bg-pitch-950 px-3 py-2 text-sm font-mono text-white focus:border-turf-400 focus:outline-none"
             >
               {Array.from({ length: maxOvers }, (_, i) => i + 1).map((n) => (
@@ -306,7 +320,14 @@ export function PredictPanel({
                     </span>
                   </div>
                   <div className="flex items-center gap-3 shrink-0 font-mono tabular-nums">
-                    <span className="text-[11px] text-slate-400">
+                    <span
+                      className="text-[11px] text-slate-400"
+                      title={
+                        entry.partialPredictions
+                          ? `${entry.correctPredictions} exact, ${entry.partialPredictions} adjacent out of ${entry.totalPredictions}`
+                          : `${entry.correctPredictions} exact out of ${entry.totalPredictions}`
+                      }
+                    >
                       {entry.correctPredictions}/{entry.totalPredictions}
                     </span>
                     <span className="font-bold text-turf-400">

@@ -53,7 +53,13 @@ export function ScoreboardHero({ match, scoreboard, latestBall }: Props) {
                   : "bg-flare-400 animate-pulse-glow"
               }`}
             />
-            {isCompleted ? "Final • Looping" : isUpcoming ? "Starts soon" : "Live"}
+            {isCompleted
+              ? match.id === "demo" || match.simulatorRunning
+                ? "Final • Looping"
+                : "Final"
+              : isUpcoming
+              ? "Starts soon"
+              : "Live"}
           </span>
           <span className="rounded-md bg-pitch-800 px-2 py-0.5 font-mono text-[11px] font-medium text-slate-300 border border-pitch-700/70">
             {match.format} • {match.oversPerInnings} ov
