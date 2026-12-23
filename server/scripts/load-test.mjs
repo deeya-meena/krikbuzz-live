@@ -33,6 +33,7 @@ const startAt = Date.now();
 console.log(`connected: ${open}/${N}, errors: ${errors}. measuring for ${SECS}s...`);
 await new Promise((r) => setTimeout(r, SECS * 1000));
 const alive = socks.filter((s) => s.readyState === 1).length;
+const closedEarly = closed;
 socks.forEach((s) => s.close());
 const lat = []; let balls = 0, full = 0, worstSpread = 0;
 for (const [seq, ts] of [...recv].sort((a, b) => a[0] - b[0])) {
@@ -44,7 +45,7 @@ for (const [seq, ts] of [...recv].sort((a, b) => a[0] - b[0])) {
 }
 lat.sort((a, b) => a - b);
 const p = (q) => (lat.length ? lat[Math.min(lat.length - 1, Math.floor(q * lat.length))] : NaN);
-console.log(`clients still connected: ${alive}/${N}, closed early: ${closed - alive}`);
+console.log(`clients still connected: ${alive}/${N}, closed early: ${closedEarly}`);
 console.log(`balls measured: ${balls}, delivered to ALL clients: ${full}/${balls}`);
 console.log(`worst spread between first and last client: ${worstSpread}ms (want well under 1000)`);
 console.log(`latency vs createdAt p50=${p(0.5)}ms p95=${p(0.95)}ms max=${lat.at(-1)}ms (clock skew affects this on a remote host)`);

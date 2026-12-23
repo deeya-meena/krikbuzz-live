@@ -240,7 +240,7 @@ async function run() {
   });
   console.log(`[PASS] WebSocket replay + live streaming verified (seqs: ${wsReceived.join(", ")})`);
 
-  // 7. Predictions + leaderboard
+  // 7. Predictions + leaderboard (dynamically pick an unstarted future over on 'demo')
   const badPred = await request("/api/matches/demo/predictions", {
     method: "POST",
     headers: { Authorization: `Bearer ${fanToken}` },
@@ -248,17 +248,55 @@ async function run() {
   });
   assert.equal(badPred.status, 400);
 
+  let predTarget: { innings: number; over: number } | null = null;
+  for (let attempt = 0; attempt < 15; attempt++) {
+    const demoState = await request("/api/matches/demo");
+    const sb = demoState.json.scoreboard as {
+      currentInnings: number;
+      oversPerInnings: number;
+      legalBalls: number;
+      status: string;
+    };
+    const maxOvers = sb.oversPerInnings;
+    const currentOver = Math.floor(sb.legalBalls / 6) + 1;
+
+    if (sb.status === "completed") {
+      predTarget = { innings: 1, over: 1 };
+    } else if (sb.currentInnings === 1) {
+      predTarget =
+        currentOver >= maxOvers
+          ? { innings: 2, over: 1 }
+          : { innings: 1, over: currentOver + 1 };
+    } else if (currentOver < maxOvers) {
+      predTarget = { innings: 2, over: currentOver + 1 };
+    }
+
+    if (predTarget) break;
+    // Demo is in the final over of Innings 2; wait briefly for cycle rollover
+    await new Promise((r) => setTimeout(r, 2500));
+  }
+  assert.ok(predTarget, "Could not find an open future over on 'demo' to test prediction");
+
   const goodPred = await request("/api/matches/demo/predictions", {
     method: "POST",
     headers: { Authorization: `Bearer ${fanToken}` },
-    body: JSON.stringify({ innings: 1, over: 6, bucket: "6-10" }),
+    body: JSON.stringify({
+      innings: predTarget.innings,
+      over: predTarget.over,
+      bucket: "6-10",
+    }),
   });
-  assert.ok(goodPred.status === 201 || goodPred.status === 200);
+  assert.ok(
+    goodPred.status === 201 || goodPred.status === 200,
+    `Expected 201/200 for Inn ${predTarget.innings} Ov ${predTarget.over}, got ${goodPred.status}: ${JSON.stringify(goodPred.json)}`
+  );
 
   const lb = await request("/api/matches/demo/leaderboard");
   assert.equal(lb.status, 200);
   assert.ok(Array.isArray(lb.json.leaderboard));
-  console.log("[PASS] Predictions (validation 400, valid 201) & leaderboard verified");
+  console.log(
+    `[PASS] Predictions (validation 400, valid ${goodPred.status} for Inn ${predTarget.innings} Ov ${predTarget.over}) & leaderboard verified`
+  );
 
   // 8. Chat moderation (422) + rate limit (5/10s -> 429)
   const abusiveChat = await request("/api/matches/demo/chat", {
@@ -269,16 +307,18 @@ async function run() {
   assert.equal(abusiveChat.status, 422, `Expected 422 for abusive text, got ${abusiveChat.status}`);
   console.log("[PASS] Chat AI/local moderation rejects abusive text with HTTP 422");
 
-  // Note: abusive message counted toward sliding window (1 of 5), so send 4 clean + 1 extra -> 429
-  const statuses: number[] = [];
-  for (let i = 1; i <= 5; i++) {
-    const r = await request("/api/matches/demo/chat", {
-      method: "POST",
-      headers: { Authorization: `Bearer ${fanToken}` },
-      body: JSON.stringify({ text: `Great bowling delivery #${i}!` }),
-    });
-    statuses.push(r.status);
-  }
+  // Fire 6 messages concurrently so sequential Gemini/Neon round-trip latency
+  // doesn't stretch the loop past the 10-second sliding window.
+  const burst = await Promise.all(
+    Array.from({ length: 6 }, (_, idx) =>
+      request("/api/matches/demo/chat", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${fanToken}` },
+        body: JSON.stringify({ text: `Great bowling delivery #${idx + 1}!` }),
+      })
+    )
+  );
+  const statuses = burst.map((r) => r.status);
   assert.ok(statuses.includes(429), `Expected 429 in rate limit burst, got ${statuses.join(",")}`);
   console.log(`[PASS] Chat rate limit 5 msgs/10s enforced (statuses: ${statuses.join(", ")})`);
 

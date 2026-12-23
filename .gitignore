@@ -3,10 +3,11 @@ dist/
 .env
 .env.local
 *.log
+*.tsbuildinfo
 .DS_Store
 Thumbs.db
 
-# local scratch and build artefacts
+# local scratch files
 /ask.json
 /bad.json
 /chat.json
@@ -15,9 +16,3 @@ Thumbs.db
 /q2.json
 server/ask.json
 server/p.json
-*.tsbuildinfo
-*.log
-dist/
-node_modules/
-.env
-.env.local

@@ -43,13 +43,14 @@ Powered by Node's built-in `node:test` runner via `tsx` (`server/src/tests/*.tes
 - `chase-result.test.ts`: live/completed chase text, singular/plural grammar, ties, and stale DB `resultText` override
 - `scoring.test.ts`: `formatOvers`, `computeRunRate`, prediction buckets/scoring (`10` / `3` / `0`), extras, batter/bowler stats, partnerships, and `requiredRunRate`
 - `commentary-validator.test.ts`: length/sentence limits, quote stripping, allowed batter/bowler/dismissed names, hallucinated squad/scoreboard names, and case-sensitive ambiguous names
+- `ask-phrasing.test.ts`: verifies `/ask` AI rewording preserves exact numbers and rejects altered or invented numbers
 - `moderation.test.ts`: local profanity, self-harm, violent threats, leetspeak/symbol/repeat evasion, hate speech, and safe cricket banter
 
 Expected output:
 ```text
-ℹ tests 34
-ℹ suites 8
-ℹ pass 34
+ℹ tests 38
+ℹ suites 9
+ℹ pass 38
 ℹ fail 0
 ```
 
