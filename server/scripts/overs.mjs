@@ -1,4 +1,4 @@
-const B = process.env.BASE || "http://localhost:3001";
+const B = (process.env.BASE || "http://localhost:3001").replace(/\/+$/, "");
 const m = (await (await fetch(`${B}/api/matches`)).json()).matches.find((x) => x.id === "demo");
 const { balls } = await (await fetch(`${B}/api/matches/demo/balls?since=${m.lastSeq - 400}`)).json();
 const byCycle = new Map();

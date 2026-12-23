@@ -1,4 +1,4 @@
-const B = process.env.BASE || "http://localhost:3001";
+const B = (process.env.BASE || "http://localhost:3001").replace(/\/+$/, "");
 const j = (r) => r.json().catch(() => ({}));
 const find = (o, k) => { if (o && typeof o === "object") { if (k in o) return o[k]; for (const v of Object.values(o)) { const r = find(v, k); if (r !== undefined) return r; } } };
 

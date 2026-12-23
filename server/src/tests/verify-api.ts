@@ -7,7 +7,7 @@ import WebSocket from "ws";
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 dotenv.config({ path: path.resolve(__dirname, "../../../.env") });
 
-const BASE_URL = process.env.TEST_BASE_URL ?? `http://localhost:${process.env.PORT ?? 3001}`;
+const BASE_URL = (process.env.BASE ?? process.env.TEST_BASE_URL ?? `http://localhost:${process.env.PORT ?? 3001}`).replace(/\/+$/, "");
 const WS_URL = BASE_URL.replace(/^http/, "ws");
 
 async function request(

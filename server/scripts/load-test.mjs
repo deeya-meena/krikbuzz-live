@@ -1,6 +1,12 @@
 import WebSocket from "ws";
-const base = process.argv[2] || "http://localhost:3001";
-const N = Number(process.argv[3] || 50), SECS = Number(process.argv[4] || 60);
+const firstArgIsUrl = process.argv[2]?.startsWith("http");
+const base = (
+  process.env.BASE ||
+  (firstArgIsUrl ? process.argv[2] : "") ||
+  "http://localhost:3001"
+).replace(/\/+$/, "");
+const argOffset = firstArgIsUrl ? 3 : 2;
+const N = Number(process.argv[argOffset] || 50), SECS = Number(process.argv[argOffset + 1] || 60);
 const wsBase = base.replace(/^http/, "ws");
 const m = (await (await fetch(`${base}/api/matches`)).json()).matches.find((x) => x.id === "demo");
 const recv = new Map(), created = new Map();

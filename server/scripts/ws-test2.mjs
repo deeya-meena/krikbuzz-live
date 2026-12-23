@@ -1,5 +1,6 @@
 import WebSocket from "ws";
-const B = process.env.BASE || "http://localhost:3001";
+const B = (process.env.BASE || "http://localhost:3001").replace(/\/+$/, "");
+const WS_BASE = B.replace(/^http/, "ws");
 const getLast = async () => (await (await fetch(`${B}/api/matches`)).json()).matches.find((m) => m.id === "demo").lastSeq;
 
 function listen(since, ms) {
@@ -7,7 +8,7 @@ function listen(since, ms) {
         const seqs = [];
         const t0 = Date.now();
         let first = null;
-        const ws = new WebSocket(`ws://localhost:3001/ws?matchId=demo&since=${since}`);
+        const ws = new WebSocket(`${WS_BASE}/ws?matchId=demo&since=${since}`);
         ws.on("message", (d) => {
             const m = JSON.parse(d.toString());
             if (m.type === "ball") { if (first === null) first = Date.now() - t0; seqs.push(m.seq); }

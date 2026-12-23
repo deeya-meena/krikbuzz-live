@@ -1,6 +1,8 @@
 import WebSocket from "ws";
 
-const url = (since) => `ws://localhost:3001/ws?matchId=demo&since=${since}`;
+const B = (process.env.BASE || "http://localhost:3001").replace(/\/+$/, "");
+const WS_BASE = B.replace(/^http/, "ws");
+const url = (since) => `${WS_BASE}/ws?matchId=demo&since=${since}`;
 
 function listen(since, ms) {
     return new Promise((resolve) => {

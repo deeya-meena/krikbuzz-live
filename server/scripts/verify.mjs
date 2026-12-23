@@ -1,4 +1,4 @@
-const B = process.env.BASE || "http://localhost:3001";
+const B = (process.env.BASE || "http://localhost:3001").replace(/\/+$/, "");
 const J = async (path, opt) => { const r = await fetch(B + path, opt); const t = await r.text(); let j; try { j = JSON.parse(t); } catch { j = t; } return { status: r.status, bytes: t.length, j }; };
 const find = (o, k) => { if (o && typeof o === "object") { if (k in o) return o[k]; for (const v of Object.values(o)) { const r = find(v, k); if (r !== undefined) return r; } } };
 const post = (path, body, tok) => J(path, { method: "POST", headers: { "Content-Type": "application/json", ...(tok ? { Authorization: `Bearer ${tok}` } : {}) }, body: JSON.stringify(body) });

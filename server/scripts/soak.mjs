@@ -1,4 +1,4 @@
-const B = process.env.BASE || "http://localhost:3001";
+const B = (process.env.BASE || "http://localhost:3001").replace(/\/+$/, "");
 const seqNow = async () => (await (await fetch(`${B}/api/matches`)).json()).matches.find((m) => m.id === "demo").lastSeq;
 let prev = await seqNow(), stalls = 0;
 console.log("start seq", prev);
