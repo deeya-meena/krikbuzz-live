@@ -7,8 +7,14 @@ import {
   type ModerationResult,
 } from "./moderation.js";
 import { validateBallCommentary } from "./commentaryValidator.js";
+import { validateAskPhrasing } from "./askValidator.js";
 
-export { checkLocalModeration, validateBallCommentary, type ModerationResult };
+export {
+  checkLocalModeration,
+  validateAskPhrasing,
+  validateBallCommentary,
+  type ModerationResult,
+};
 
 const GEMINI_COMMENTARY_TIMEOUT_MS = 4000;
 const GEMINI_MODERATION_TIMEOUT_MS = 3000;
@@ -647,31 +653,6 @@ export type MatchIntent =
   | "match_summary"
   | "off_topic";
 
-const SUPPORTED_INTENTS: MatchIntent[] = [
-  "toss",
-  "venue",
-  "teams",
-  "format",
-  "match_status",
-  "player_stats",
-  "top_scorer",
-  "top_wicket_taker",
-  "most_sixes",
-  "most_fours",
-  "total_wickets",
-  "current_batter",
-  "current_bowler",
-  "current_score",
-  "run_rate",
-  "extras",
-  "target_chase",
-  "last_ball",
-  "recent_balls",
-  "partnership",
-  "match_summary",
-  "off_topic",
-];
-
 // Hard off-topic disqualifiers: future predictions (including "who will win this match?"),
 // other tournaments/sports, weather, politics, personal bio, trivia, opinions.
 // Audited carefully so valid match metadata questions (toss, venue, teams, format,
@@ -898,46 +879,6 @@ function classifyIntentLocally(
   }
 
   return null;
-}
-
-async function classifyIntentWithGemini(question: string): Promise<MatchIntent> {
-  if (!env.GEMINI_API_KEY) return "off_topic";
-
-  try {
-    const raw = await callGemini(
-      `Map the user's question to EXACTLY ONE intent from this list:
-${SUPPORTED_INTENTS.join(", ")}
-
-Rules:
-- Choose "off_topic" for future predictions, other tournaments (IPL, World Cup, etc.), weather, politics, people outside this match, opinions, trivia, or anything not answerable strictly from this single match's live scorecard.
-- Return ONLY raw JSON: {"intent":"<one_of_list>"}
-
-Question: ${JSON.stringify(question)}`,
-      "You are a strict intent router for a single live cricket match scorecard. Return only raw JSON.",
-      0.0,
-      40,
-      GEMINI_MODERATION_TIMEOUT_MS,
-      "ask-intent"
-    );
-
-    if (!raw) return "off_topic";
-    const cleaned = raw
-      .replace(/^```json\s*/i, "")
-      .replace(/^```\s*/i, "")
-      .replace(/```$/i, "")
-      .trim();
-    const parsed = JSON.parse(cleaned) as { intent?: string };
-    if (parsed.intent && SUPPORTED_INTENTS.includes(parsed.intent as MatchIntent)) {
-      return parsed.intent as MatchIntent;
-    }
-    return "off_topic";
-  } catch (err) {
-    console.warn(
-      "[ask-intent] Gemini classification failed; defaulting to off_topic:",
-      err instanceof Error ? err.message : err
-    );
-    return "off_topic";
-  }
 }
 
 interface CrossInningsBatter {
@@ -1384,11 +1325,17 @@ export async function answerMatchQuestion(
     );
 
     if (phrased) {
-      return {
-        answer: phrased,
-        source: "gemini",
-        intent,
-      };
+      const check = validateAskPhrasing(phrased, factAnswer);
+      if (check.valid) {
+        return {
+          answer: check.text,
+          source: "gemini",
+          intent,
+        };
+      }
+      console.warn(
+        `[gemini:ask-phrase] Rejected reworded answer (${check.reason}); returning deterministic fact`
+      );
     }
   }
 

@@ -14,7 +14,7 @@ export const pool = new Pool({
   keepAliveInitialDelayMillis: 5_000,
   ssl: env.DATABASE_URL.includes("localhost")
     ? false
-    : { rejectUnauthorized: false },
+    : { rejectUnauthorized: true },
 });
 
 // Prevent idle client errors from crashing the process when Neon closes connections

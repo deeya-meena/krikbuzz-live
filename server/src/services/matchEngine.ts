@@ -376,6 +376,10 @@ async function insertBallIdempotent(
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     const client = await pool.connect();
     let destroyErr: Error | undefined;
+    const onClientError = (err: Error) => {
+      destroyErr = err;
+    };
+    client.on("error", onClientError);
 
     try {
       // On retry after a connection drop, re-check MAX(seq) before inserting again
@@ -482,6 +486,7 @@ async function insertBallIdempotent(
       }
       throw err;
     } finally {
+      client.off("error", onClientError);
       client.release(destroyErr);
     }
   }
@@ -489,7 +494,7 @@ async function insertBallIdempotent(
   throw new Error(`Failed to insert ball (${params.matchId}, ${params.seq})`);
 }
 
-function withMatchLock<T>(matchId: string, fn: () => Promise<T>): Promise<T> {
+export function withMatchLock<T>(matchId: string, fn: () => Promise<T>): Promise<T> {
   const prev = matchLocks.get(matchId) ?? Promise.resolve();
   const next = prev.catch(() => {}).then(fn);
   matchLocks.set(matchId, next);
@@ -509,15 +514,23 @@ async function loadMatchStateFromDb(matchId: string): Promise<CachedMatchState |
 
   if (!match) return null;
 
-  const cycleBalls = await db
-    .select()
-    .from(balls)
-    .where(and(eq(balls.matchId, matchId), eq(balls.cycle, match.currentCycle)))
-    .orderBy(asc(balls.seq));
+  const [cycleBalls, maxSeqRes] = await Promise.all([
+    db
+      .select()
+      .from(balls)
+      .where(and(eq(balls.matchId, matchId), eq(balls.cycle, match.currentCycle)))
+      .orderBy(asc(balls.seq)),
+    pool.query<{ max_seq: number }>(
+      `SELECT COALESCE(MAX(seq), 0)::int AS max_seq FROM balls WHERE match_id = $1`,
+      [matchId]
+    ),
+  ]);
 
-  // Ensure lastSeq reflects MAX(balls.seq) even if a background matches update lagged
-  const maxBallSeq =
-    cycleBalls.length > 0 ? cycleBalls[cycleBalls.length - 1].seq : 0;
+  // Ensure lastSeq reflects MAX(balls.seq) across ALL cycles even if matches.last_seq lagged
+  const maxBallSeq = Math.max(
+    cycleBalls.length > 0 ? cycleBalls[cycleBalls.length - 1].seq : 0,
+    Number(maxSeqRes.rows[0]?.max_seq ?? 0)
+  );
   const maxSeq = Math.max(match.lastSeq, maxBallSeq);
   const previousCommentary =
     cycleBalls.length > 0 ? cycleBalls[cycleBalls.length - 1].commentary : null;
@@ -1135,6 +1148,22 @@ async function enrichBallCommentaryAsync(
       .update(balls)
       .set({ commentary: aiText, aiCommentary: true })
       .where(eq(balls.id, ball.id));
+
+    // Keep in-memory scoreboard cache in sync so GET /api/matches/:id and /ask reflect AI commentary
+    const cached = matchStateCache.get(ball.matchId);
+    if (cached && cached.currentCycle === ball.cycle) {
+      const idx = cached.cycleBalls.findIndex((b) => b.id === ball.id);
+      if (idx !== -1) {
+        cached.cycleBalls[idx] = {
+          ...cached.cycleBalls[idx],
+          commentary: aiText,
+          aiCommentary: true,
+        };
+        if (idx === cached.cycleBalls.length - 1) {
+          cached.previousCommentary = aiText;
+        }
+      }
+    }
 
     wsHub.broadcastCommentaryUpdate(ball.matchId, ball.seq, aiText);
   } catch {

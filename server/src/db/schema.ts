@@ -94,7 +94,7 @@ export const predictions = pgTable(
     innings: integer("innings").notNull(),
     over: integer("over").notNull(),
     bucket: text("bucket").notNull(), // "0-5" | "6-10" | "11+"
-    status: text("status").notNull().default("pending"), // "pending" | "won" | "lost" | "late"
+    status: text("status").notNull().default("pending"), // "pending" | "won" | "partial" | "lost" | "void"
     actualRuns: integer("actual_runs"),
     actualBucket: text("actual_bucket"),
     pointsAwarded: integer("points_awarded").notNull().default(0),

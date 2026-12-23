@@ -19,6 +19,7 @@ import {
   bowlNextBall,
   getCachedMatchMeta,
   getMatchScoreboard,
+  withMatchLock,
   type DeliveryOutcome,
 } from "../services/matchEngine.js";
 import { answerMatchQuestion, moderateChatText } from "../services/gemini.js";
@@ -50,7 +51,7 @@ const askRateLimiter = createSlidingWindowLimiter({
 
 const predictionSchema = z.object({
   innings: z.number().int().min(1).max(2),
-  over: z.number().int().min(0).max(50),
+  over: z.number().int().min(1).max(50),
   bucket: z.enum(["0-5", "6-10", "11+"]),
 });
 
@@ -263,94 +264,120 @@ router.post(
       return;
     }
 
-    const [match] = await db
-      .select()
-      .from(matches)
-      .where(eq(matches.id, matchId))
-      .limit(1);
-
-    if (!match) {
-      res.status(404).json({ error: `Match '${matchId}' not found` });
-      return;
-    }
-
     const { innings, over, bucket } = parsed.data;
     const userId = req.user!.id;
 
-    // Rule 1: Reject predictions for any over that has already started or completed
-    // in the current cycle (or belongs to an innings already passed).
-    const inningsAlreadyPassed = innings < match.currentInnings;
-    const existingOverBalls = await db
-      .select({ id: balls.id })
-      .from(balls)
-      .where(
-        and(
-          eq(balls.matchId, matchId),
-          eq(balls.cycle, match.currentCycle),
-          eq(balls.innings, innings),
-          eq(balls.over, over)
-        )
-      )
-      .limit(1);
+    // Serialize check + insert with bowlNextBall for this match to prevent rollover races
+    const outcome = await withMatchLock(matchId, async () => {
+      const [match] = await db
+        .select()
+        .from(matches)
+        .where(eq(matches.id, matchId))
+        .limit(1);
 
-    if (inningsAlreadyPassed || existingOverBalls.length > 0) {
-      res.status(409).json({ error: "Predictions for this over are locked" });
-      return;
-    }
-
-    // Rule 2: One prediction per user per (match, cycle, innings, over). Never overwrite.
-    const [existing] = await db
-      .select({ id: predictions.id })
-      .from(predictions)
-      .where(
-        and(
-          eq(predictions.userId, userId),
-          eq(predictions.matchId, matchId),
-          eq(predictions.cycle, match.currentCycle),
-          eq(predictions.innings, innings),
-          eq(predictions.over, over)
-        )
-      )
-      .limit(1);
-
-    if (existing) {
-      res.status(409).json({
-        error: "You have already submitted a prediction for this over",
-      });
-      return;
-    }
-
-    try {
-      const [created] = await db
-        .insert(predictions)
-        .values({
-          id: crypto.randomUUID(),
-          matchId,
-          userId,
-          cycle: match.currentCycle,
-          innings,
-          over,
-          bucket,
-          status: "pending",
-          pointsAwarded: 0,
-        })
-        .returning();
-
-      res.status(201).json({
-        prediction: created,
-        note: "Prediction locked in! Exact bucket: 10 pts, adjacent bucket: 3 pts.",
-      });
-    } catch (err) {
-      const pgCode = (err as { code?: string; cause?: { code?: string } })?.code ??
-        (err as { cause?: { code?: string } })?.cause?.code;
-      if (pgCode === "23505") {
-        res.status(409).json({
-          error: "You have already submitted a prediction for this over",
-        });
-        return;
+      if (!match) {
+        return { status: 404 as const, body: { error: `Match '${matchId}' not found` } };
       }
-      throw err;
-    }
+
+      if (match.status === "upcoming") {
+        return {
+          status: 409 as const,
+          body: { error: "Predictions are not open until the match starts" },
+        };
+      }
+
+      if (over > match.oversPerInnings) {
+        return {
+          status: 400 as const,
+          body: {
+            error: `Over must be between 1 and ${match.oversPerInnings} for this match`,
+          },
+        };
+      }
+
+      // Rule 1: Reject predictions for any over that has already started or completed
+      // in the current cycle (or belongs to an innings already passed).
+      const inningsAlreadyPassed = innings < match.currentInnings;
+      const existingOverBalls = await db
+        .select({ id: balls.id })
+        .from(balls)
+        .where(
+          and(
+            eq(balls.matchId, matchId),
+            eq(balls.cycle, match.currentCycle),
+            eq(balls.innings, innings),
+            eq(balls.over, over)
+          )
+        )
+        .limit(1);
+
+      if (inningsAlreadyPassed || existingOverBalls.length > 0) {
+        return {
+          status: 409 as const,
+          body: { error: "Predictions for this over are locked" },
+        };
+      }
+
+      // Rule 2: One prediction per user per (match, cycle, innings, over). Never overwrite.
+      const [existing] = await db
+        .select({ id: predictions.id })
+        .from(predictions)
+        .where(
+          and(
+            eq(predictions.userId, userId),
+            eq(predictions.matchId, matchId),
+            eq(predictions.cycle, match.currentCycle),
+            eq(predictions.innings, innings),
+            eq(predictions.over, over)
+          )
+        )
+        .limit(1);
+
+      if (existing) {
+        return {
+          status: 409 as const,
+          body: { error: "You have already submitted a prediction for this over" },
+        };
+      }
+
+      try {
+        const [created] = await db
+          .insert(predictions)
+          .values({
+            id: crypto.randomUUID(),
+            matchId,
+            userId,
+            cycle: match.currentCycle,
+            innings,
+            over,
+            bucket,
+            status: "pending",
+            pointsAwarded: 0,
+          })
+          .returning();
+
+        return {
+          status: 201 as const,
+          body: {
+            prediction: created,
+            note: "Prediction locked in! Exact bucket: 10 pts, adjacent bucket: 3 pts.",
+          },
+        };
+      } catch (err) {
+        const pgCode =
+          (err as { code?: string; cause?: { code?: string } })?.code ??
+          (err as { cause?: { code?: string } })?.cause?.code;
+        if (pgCode === "23505") {
+          return {
+            status: 409 as const,
+            body: { error: "You have already submitted a prediction for this over" },
+          };
+        }
+        throw err;
+      }
+    });
+
+    res.status(outcome.status).json(outcome.body);
   })
 );
 
@@ -396,6 +423,7 @@ router.get("/:id/leaderboard", asyncHandler(async (req: Request, res: Response) 
       name: users.name,
       points: sql<number>`COALESCE(SUM(${predictions.pointsAwarded}), 0)::int`,
       correctPredictions: sql<number>`COUNT(*) FILTER (WHERE ${predictions.status} = 'won')::int`,
+      partialPredictions: sql<number>`COUNT(*) FILTER (WHERE ${predictions.status} = 'partial')::int`,
       totalPredictions: sql<number>`COUNT(*) FILTER (WHERE ${predictions.status} <> 'void')::int`,
     })
     .from(predictions)
@@ -415,6 +443,7 @@ router.get("/:id/leaderboard", asyncHandler(async (req: Request, res: Response) 
     name: row.name,
     points: Number(row.points),
     correctPredictions: Number(row.correctPredictions),
+    partialPredictions: Number(row.partialPredictions),
     totalPredictions: Number(row.totalPredictions),
     accuracy:
       row.totalPredictions > 0

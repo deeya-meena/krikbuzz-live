@@ -7,8 +7,16 @@ import { db } from "../db/index.js";
 import { users } from "../db/schema.js";
 import { requireAuth, signToken, type AuthUser } from "../middleware/auth.js";
 import { asyncHandler } from "../middleware/asyncHandler.js";
+import { createSlidingWindowLimiter } from "../middleware/rateLimit.js";
 
 const router = Router();
+
+const authRateLimiter = createSlidingWindowLimiter({
+  maxRequests: 20,
+  windowMs: 60_000,
+  keyFn: (req) => req.ip ?? "anon",
+  message: "Too many authentication attempts. Please try again in a minute.",
+});
 
 const signupSchema = z.object({
   email: z.string().trim().email("Valid email is required").max(160),
@@ -38,7 +46,7 @@ function toPublicUser(row: {
   };
 }
 
-router.post("/signup", asyncHandler(async (req: Request, res: Response) => {
+router.post("/signup", authRateLimiter, asyncHandler(async (req: Request, res: Response) => {
   const parsed = signupSchema.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({
@@ -83,7 +91,7 @@ router.post("/signup", asyncHandler(async (req: Request, res: Response) => {
   res.status(201).json({ token, user });
 }));
 
-router.post("/login", asyncHandler(async (req: Request, res: Response) => {
+router.post("/login", authRateLimiter, asyncHandler(async (req: Request, res: Response) => {
   const parsed = loginSchema.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({
