@@ -14,7 +14,18 @@
     "db:push": "npm run db:push --workspace=server",
     "db:seed": "npm run db:seed --workspace=server",
     "start": "npm run start --workspace=server",
-    "test:api": "npm run test:api --workspace=server"
+    "test": "npm test --workspace=server",
+    "test:api": "npm run test:api --workspace=server",
+    "test:contract": "node server/scripts/verify.mjs",
+    "test:integrity": "node server/scripts/integrity.mjs",
+    "test:overs": "node server/scripts/overs.mjs",
+    "test:gaps": "node server/scripts/gaps.mjs",
+    "test:predict": "node server/scripts/predict-test2.mjs",
+    "test:ws": "node server/scripts/ws-test.mjs",
+    "test:ws-replay": "node server/scripts/ws-test2.mjs",
+    "test:load": "node server/scripts/load-test.mjs",
+    "test:soak": "node server/scripts/soak.mjs",
+    "test:dbping": "node server/scripts/dbping.mjs"
   },
   "devDependencies": {
     "concurrently": "^9.1.2"
