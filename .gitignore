@@ -5,3 +5,19 @@ dist/
 *.log
 .DS_Store
 Thumbs.db
+
+# local scratch and build artefacts
+/ask.json
+/bad.json
+/chat.json
+/g.json
+/q1.json
+/q2.json
+server/ask.json
+server/p.json
+*.tsbuildinfo
+*.log
+dist/
+node_modules/
+.env
+.env.local
