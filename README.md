@@ -26,10 +26,57 @@ Real-time cricket match centre built as a TypeScript monorepo (`/server` + `/web
    - WebSocket: `ws://localhost:3001/ws?matchId=demo&since=0`
    - Frontend: `http://localhost:5173`
 
-5. Verify the full API contract (while server is running):
+5. Run unit tests (no server or `.env` required):
+   ```bash
+   npm test
+   ```
+6. Verify the full API contract (while server is running):
    ```bash
    npm run test:api
    ```
+
+## Testing & Verification Scripts
+
+### Unit Tests (`npm test`)
+Powered by Node's built-in `node:test` runner via `tsx` (`server/src/tests/*.test.ts`). No running server, database, or `.env` is required.
+
+- `chase-result.test.ts`: live/completed chase text, singular/plural grammar, ties, and stale DB `resultText` override
+- `scoring.test.ts`: `formatOvers`, `computeRunRate`, prediction buckets/scoring (`10` / `3` / `0`), extras, batter/bowler stats, partnerships, and `requiredRunRate`
+- `commentary-validator.test.ts`: length/sentence limits, quote stripping, allowed batter/bowler/dismissed names, hallucinated squad/scoreboard names, and case-sensitive ambiguous names
+- `moderation.test.ts`: local profanity, self-harm, violent threats, leetspeak/symbol/repeat evasion, hate speech, and safe cricket banter
+
+Expected output:
+```text
+ℹ tests 34
+ℹ suites 8
+ℹ pass 34
+ℹ fail 0
+```
+
+### Live Verification Scripts (`server/scripts/`)
+All HTTP/WebSocket scripts read `BASE` from the environment (defaults to `http://localhost:3001`; `WS` scripts automatically derive `ws://` or `wss://` from `BASE`).
+
+```bash
+# macOS / Linux / Git Bash
+BASE=https://your-app.example.com npm run test:integrity
+
+# PowerShell
+$env:BASE="https://your-app.example.com"; npm run test:integrity
+```
+
+| npm script | Script file | Requires | Purpose & expected output |
+| --- | --- | --- | --- |
+| `npm run test:api` | `server/src/tests/verify-api.ts` | Running server + `.env` (`ADMIN_PASSWORD`) | Full API & WS contract check (auth, RBAC, exact scoring, monotonic `/balls`, WS replay+live, predictions, moderation `422`, rate limit `429`, `/ask`). Ends with `ALL API & WEBSOCKET VERIFICATION CHECKS PASSED!` |
+| `npm run test:contract` | `server/scripts/verify.mjs` | Running server + seeded `a@b.com` user | Smoke-checks `/api/matches` payload size & live status, chase banner, banned template commentary phrases, `/ask` sources, and signup role enforcement (`signup role: fan ok`, `template lines with banned phrases: 0 []`). |
+| `npm run test:integrity` | `server/scripts/integrity.mjs` | Running server | Scans the latest 400 `demo` balls for `seq` gaps/duplicates and checks complete overs have 6 legal balls (`seq gaps: 0, duplicates: 0`, `complete overs without exactly 6 legal balls: none`). |
+| `npm run test:overs` | `server/scripts/overs.mjs` | Running server | Checks cycle innings totals and completion reasons across the latest 400 `demo` balls (each finished cycle prints `full 6 overs`, `chase won early (ok)`, or `all out (ok)` with no `CHECK:` lines). |
+| `npm run test:gaps` | `server/scripts/gaps.mjs` | Running server | Reports timing intervals between the latest 60 `demo` balls (`avg: ~2.50s`, `gaps over 3s: none` under default `2500ms` cadence). |
+| `npm run test:predict` | `server/scripts/predict-test2.mjs` | Running server + seeded `a@b.com` user | End-to-end prediction lock (`409`), create (`201`), duplicate (`409`), validation (`400`), and async settlement check (`points <before> -> <after> (delta <d>, expected <e>) PASS`). |
+| `npm run test:ws` | `server/scripts/ws-test.mjs` | Running server | Connects from `since=0`, disconnects 10s, reconnects from last seen `seq`, and verifies `starts at last+1: true`, `consecutive, no gaps or duplicates: true`, and `catch-up delivered missed balls: true`. |
+| `npm run test:ws-replay` | `server/scripts/ws-test2.mjs` | Running server | Tests near-live replay (`since=last-30`), live disconnect/reconnect, and full `since=0` replay (`consecutive=true` on all three checks and sub-second `first after` timing). |
+| `npm run test:load` | `server/scripts/load-test.mjs` | Running server | Concurrent WS fan-out test (accepts optional `[clients] [seconds]`, e.g. `npm run test:load -- 50 60`). Expect `clients still connected: 50/50`, `delivered to ALL clients: N/N`, and `worst spread ... well under 1000`. |
+| `npm run test:soak` | `server/scripts/soak.mjs` | Running server | Polls `demo` `lastSeq` every 30s for 10 minutes (20 intervals) and checks for stalls (`done, stalled intervals: 0`). |
+| `npm run test:dbping` | `server/scripts/dbping.mjs` | `DATABASE_URL` in env or `.env` | Measures direct PostgreSQL `connect:` and six `SELECT 1:` round-trip latencies in ms (same-region Neon is typically ~10–40ms per query). |
 
 ## Deployment (Single Service)
 
