@@ -96,7 +96,7 @@ sequenceDiagram
     Hub->>DB: SELECT ... WHERE match_id=$1 AND seq>$2 ORDER BY seq ASC LIMIT 50 (then 500)
     DB-->>Hub: Replay page rows
     Hub-->>C2: Stream replay balls (yield + 1 MiB bufferedAmount backpressure)
-    Hub->>Hub: Sort & flush pendingBalls where seq > lastSentSeq; ready=true
+    Hub->>Hub: Sort & flush pendingBalls where seq > lastSentSeq and set ready=true
   end
 ```
 
@@ -109,7 +109,7 @@ stateDiagram-v2
   Closed --> Closed: Retryable error (404/429/503/timeout) -> try next model
   Closed --> Open: 3 consecutive total failures (60s cooldown)
   Closed --> Open: 429 quota error (15m cooldown or Retry-After)
-  Open --> Open: Cooldown active (skip Gemini; try optional groq/openrouter)
+  Open --> Open: Cooldown active (skip Gemini, try optional groq/openrouter)
   Open --> HalfOpen: Cooldown elapsed
   HalfOpen --> Closed: Single probe call succeeds
   HalfOpen --> Open: Single probe call fails
