@@ -1,5 +1,5 @@
-import { useEffect, useState, type FormEvent } from "react";
-import { Loader2, Send, Sparkles } from "lucide-react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
+import { Loader2, Mic, MicOff, Send, Sparkles } from "lucide-react";
 import { api, ApiError } from "../api";
 
 interface QaEntry {
@@ -7,6 +7,40 @@ interface QaEntry {
   question: string;
   answer: string;
   source?: string;
+}
+
+interface SpeechRecognitionAlternativeLike {
+  transcript: string;
+}
+
+interface SpeechRecognitionResultLike {
+  0: SpeechRecognitionAlternativeLike;
+}
+
+interface SpeechRecognitionEventLike {
+  results: ArrayLike<SpeechRecognitionResultLike>;
+}
+
+interface SpeechRecognitionLike {
+  lang: string;
+  interimResults: boolean;
+  maxAlternatives: number;
+  start: () => void;
+  stop: () => void;
+  onresult: ((event: SpeechRecognitionEventLike) => void) | null;
+  onerror: ((event: { error?: string }) => void) | null;
+  onend: (() => void) | null;
+}
+
+type SpeechRecognitionConstructor = new () => SpeechRecognitionLike;
+
+function getSpeechRecognitionCtor(): SpeechRecognitionConstructor | null {
+  if (typeof window === "undefined") return null;
+  const w = window as unknown as {
+    SpeechRecognition?: SpeechRecognitionConstructor;
+    webkitSpeechRecognition?: SpeechRecognitionConstructor;
+  };
+  return w.SpeechRecognition ?? w.webkitSpeechRecognition ?? null;
 }
 
 const QUICK_PROMPTS = [
@@ -19,14 +53,25 @@ const QUICK_PROMPTS = [
 export function AskAiPanel({ matchId }: { matchId: string }) {
   const [question, setQuestion] = useState("");
   const [loading, setLoading] = useState(false);
+  const [listening, setListening] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [history, setHistory] = useState<QaEntry[]>([]);
+  const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
+  const speechSupported = getSpeechRecognitionCtor() !== null;
 
   useEffect(() => {
     setHistory([]);
     setError(null);
     setQuestion("");
+    recognitionRef.current?.stop();
+    setListening(false);
   }, [matchId]);
+
+  useEffect(() => {
+    return () => {
+      recognitionRef.current?.stop();
+    };
+  }, []);
 
   async function ask(rawQuestion: string) {
     const q = rawQuestion.trim();
@@ -55,6 +100,57 @@ export function AskAiPanel({ matchId }: { matchId: string }) {
     }
   }
 
+  function handleVoiceToggle() {
+    if (listening) {
+      recognitionRef.current?.stop();
+      setListening(false);
+      return;
+    }
+
+    const Ctor = getSpeechRecognitionCtor();
+    if (!Ctor) {
+      setError("Voice input is not supported in this browser.");
+      return;
+    }
+
+    setError(null);
+    try {
+      const recognition = new Ctor();
+      recognition.lang = "en-IN";
+      recognition.interimResults = false;
+      recognition.maxAlternatives = 1;
+
+      recognition.onresult = (event) => {
+        const transcript = event.results?.[0]?.[0]?.transcript?.trim() ?? "";
+        if (transcript) {
+          setQuestion(transcript);
+          void ask(transcript);
+        }
+      };
+
+      recognition.onerror = (event) => {
+        setListening(false);
+        const code = event?.error ?? "";
+        if (code === "not-allowed" || code === "service-not-allowed") {
+          setError("Microphone permission denied. Please allow mic access to use voice.");
+        } else if (code !== "aborted") {
+          setError("Could not capture voice question. Please try again.");
+        }
+      };
+
+      recognition.onend = () => {
+        setListening(false);
+      };
+
+      recognitionRef.current = recognition;
+      setListening(true);
+      recognition.start();
+    } catch {
+      setListening(false);
+      setError("Unable to start voice recognition.");
+    }
+  }
+
   function handleSubmit(e: FormEvent) {
     e.preventDefault();
     void ask(question);
@@ -64,7 +160,7 @@ export function AskAiPanel({ matchId }: { matchId: string }) {
     <div className="rounded-xl border border-pitch-700/80 bg-pitch-900 p-4 space-y-3.5">
       <div className="flex items-center gap-2">
         <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-indigo-500/20 text-indigo-300">
-          <Sparkles className="h-4 w-4" />
+          <Sparkles className="h-4 w-4" aria-hidden="true" />
         </div>
         <div>
           <h3 className="text-sm font-semibold text-white">Ask Krikbuzz AI</h3>
@@ -94,30 +190,70 @@ export function AskAiPanel({ matchId }: { matchId: string }) {
           type="text"
           value={question}
           onChange={(e) => setQuestion(e.target.value)}
-          placeholder="Ask about this match"
+          placeholder={listening ? "Listening..." : "Ask about this match"}
+          aria-label="Ask AI about this match"
           className="flex-1 rounded-lg border border-pitch-700 bg-pitch-950 px-3 py-2 text-sm text-white placeholder:text-slate-500 focus:border-indigo-400 focus:outline-none"
         />
         <button
+          type="button"
+          onClick={handleVoiceToggle}
+          disabled={loading}
+          aria-pressed={listening}
+          aria-label={listening ? "Stop voice input" : "Ask with voice"}
+          title={
+            speechSupported
+              ? listening
+                ? "Stop listening"
+                : "Ask with your voice"
+              : "Voice input not supported in this browser"
+          }
+          className={`inline-flex items-center justify-center rounded-lg border px-3 py-2 text-sm transition-colors disabled:opacity-40 ${
+            listening
+              ? "border-flare-400 bg-flare-500/20 text-flare-300 animate-pulse"
+              : "border-pitch-700 bg-pitch-950 text-slate-300 hover:border-indigo-400/60 hover:text-indigo-200"
+          }`}
+        >
+          {listening ? (
+            <MicOff className="h-4 w-4" aria-hidden="true" />
+          ) : (
+            <Mic className="h-4 w-4" aria-hidden="true" />
+          )}
+        </button>
+        <button
           type="submit"
           disabled={loading || question.trim().length < 2}
+          aria-label={loading ? "Getting answer" : "Submit question"}
           className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-500 px-3.5 py-2 text-sm font-semibold text-white hover:bg-indigo-400 disabled:opacity-40 transition-colors"
         >
           {loading ? (
-            <Loader2 className="h-4 w-4 animate-spin" />
+            <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
           ) : (
-            <Send className="h-4 w-4" />
+            <Send className="h-4 w-4" aria-hidden="true" />
           )}
         </button>
       </form>
 
+      {listening && (
+        <div role="status" aria-live="polite" className="text-[11px] font-medium text-indigo-300">
+          Listening... speak your match question.
+        </div>
+      )}
+
       {error && (
-        <div className="rounded-lg border border-flare-500/30 bg-flare-500/10 px-3 py-2 text-xs text-flare-300">
+        <div
+          role="alert"
+          className="rounded-lg border border-flare-500/30 bg-flare-500/10 px-3 py-2 text-xs text-flare-300"
+        >
           {error}
         </div>
       )}
 
       {history.length > 0 && (
-        <div className="space-y-2.5 max-h-[320px] overflow-y-auto pr-1">
+        <div
+          aria-live="polite"
+          aria-label="AI answers"
+          className="space-y-2.5 max-h-[320px] overflow-y-auto pr-1"
+        >
           {history.map((item) => (
             <div
               key={item.id}

@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { X } from "lucide-react";
 import { api, ApiError } from "../api";
 import type { User } from "../types";
@@ -15,6 +15,42 @@ export function AuthModal({ onClose, onSuccess }: Props) {
   const [password, setPassword] = useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const dialogRef = useRef<HTMLDivElement | null>(null);
+  const firstInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    const previouslyFocused = document.activeElement as HTMLElement | null;
+    firstInputRef.current?.focus();
+
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        onClose();
+        return;
+      }
+      if (e.key === "Tab" && dialogRef.current) {
+        const focusable = dialogRef.current.querySelectorAll<HTMLElement>(
+          'button:not([disabled]), input:not([disabled]), [tabindex]:not([tabindex="-1"])'
+        );
+        if (focusable.length === 0) return;
+        const first = focusable[0];
+        const last = focusable[focusable.length - 1];
+        if (e.shiftKey && document.activeElement === first) {
+          e.preventDefault();
+          last.focus();
+        } else if (!e.shiftKey && document.activeElement === last) {
+          e.preventDefault();
+          first.focus();
+        }
+      }
+    };
+
+    document.addEventListener("keydown", handleKeyDown);
+    return () => {
+      document.removeEventListener("keydown", handleKeyDown);
+      previouslyFocused?.focus?.();
+    };
+  }, [onClose]);
 
   async function handleSubmit(e: FormEvent) {
     e.preventDefault();
@@ -38,27 +74,44 @@ export function AuthModal({ onClose, onSuccess }: Props) {
   }
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm p-4">
-      <div className="relative w-full max-w-sm rounded-2xl border border-pitch-700 bg-pitch-900 p-5 shadow-2xl">
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm p-4"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
+      <div
+        ref={dialogRef}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="auth-modal-title"
+        className="relative w-full max-w-sm rounded-2xl border border-pitch-700 bg-pitch-900 p-5 shadow-2xl"
+      >
         <button
           type="button"
           onClick={onClose}
           className="absolute right-3.5 top-3.5 rounded-lg p-1 text-slate-400 hover:bg-pitch-800 hover:text-white"
-          aria-label="Close"
+          aria-label="Close sign in dialog"
         >
-          <X className="h-4 w-4" />
+          <X className="h-4 w-4" aria-hidden="true" />
         </button>
 
-        <h2 className="text-lg font-bold text-white">
+        <h2 id="auth-modal-title" className="text-lg font-bold text-white">
           {mode === "signup" ? "Join Krikbuzz Live" : "Welcome Back"}
         </h2>
         <p className="mt-0.5 text-xs text-slate-400">
           Predict overs, climb the leaderboard & join live chat
         </p>
 
-        <div className="mt-4 grid grid-cols-2 rounded-xl bg-pitch-950 p-1 border border-pitch-800 text-xs font-semibold">
+        <div
+          role="tablist"
+          aria-label="Authentication mode"
+          className="mt-4 grid grid-cols-2 rounded-xl bg-pitch-950 p-1 border border-pitch-800 text-xs font-semibold"
+        >
           <button
             type="button"
+            role="tab"
+            aria-selected={mode === "signup"}
             onClick={() => {
               setMode("signup");
               setError(null);
@@ -73,6 +126,8 @@ export function AuthModal({ onClose, onSuccess }: Props) {
           </button>
           <button
             type="button"
+            role="tab"
+            aria-selected={mode === "login"}
             onClick={() => {
               setMode("login");
               setError(null);
@@ -94,8 +149,10 @@ export function AuthModal({ onClose, onSuccess }: Props) {
                 Display Name
               </span>
               <input
+                ref={firstInputRef}
                 type="text"
                 required
+                autoComplete="name"
                 value={name}
                 onChange={(e) => setName(e.target.value)}
                 placeholder="ViratFan99"
@@ -108,8 +165,10 @@ export function AuthModal({ onClose, onSuccess }: Props) {
               Email
             </span>
             <input
+              ref={mode === "login" ? firstInputRef : undefined}
               type="email"
               required
+              autoComplete="email"
               value={email}
               onChange={(e) => setEmail(e.target.value)}
               placeholder="fan@example.com"
@@ -124,6 +183,7 @@ export function AuthModal({ onClose, onSuccess }: Props) {
               type="password"
               required
               minLength={6}
+              autoComplete={mode === "signup" ? "new-password" : "current-password"}
               value={password}
               onChange={(e) => setPassword(e.target.value)}
               placeholder="••••••••"
@@ -132,7 +192,10 @@ export function AuthModal({ onClose, onSuccess }: Props) {
           </label>
 
           {error && (
-            <div className="rounded-lg border border-flare-500/35 bg-flare-500/10 px-3 py-2 text-xs text-flare-300">
+            <div
+              role="alert"
+              className="rounded-lg border border-flare-500/35 bg-flare-500/10 px-3 py-2 text-xs text-flare-300"
+            >
               {error}
             </div>
           )}

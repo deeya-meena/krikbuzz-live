@@ -24,6 +24,7 @@ import {
   stopLlmMetricsLogger,
 } from "./services/gemini.js";
 import { wsHub } from "./services/wsHub.js";
+import { redisPubSub } from "./services/redisPubSub.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const app = express();
@@ -113,6 +114,9 @@ async function bootstrap(): Promise<void> {
   await runSeed();
   await reconcileUnsettledPredictions();
   await warmupMatchState("demo");
+  await redisPubSub.connect((matchId, payload) => {
+    wsHub.deliverRemote(matchId, payload);
+  });
 
   server.listen(env.PORT, () => {
     console.log(`[server] Krikbuzz Live listening on http://localhost:${env.PORT}`);
@@ -145,8 +149,11 @@ function shutdown(): void {
   matchSimulator.stopAll();
   demoRetention.stop();
   stopLlmMetricsLogger();
+  wsHub.close();
   server.close(() => {
-    void pool.end().finally(() => process.exit(0));
+    void redisPubSub
+      .close()
+      .finally(() => pool.end().finally(() => process.exit(0)));
   });
   setTimeout(() => process.exit(1), 5000).unref();
 }

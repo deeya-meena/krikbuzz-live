@@ -3,6 +3,8 @@ import { WebSocket, WebSocketServer } from "ws";
 import { pool } from "../db/index.js";
 import type { BallRow, ChatMessageRow } from "../db/schema.js";
 import { getCachedMatchMeta } from "./matchEngine.js";
+import type { InningsHighlightSummary } from "./inningsSummary.js";
+import { redisPubSub } from "./redisPubSub.js";
 import type { Scoreboard } from "./scoring.js";
 
 const FIRST_REPLAY_PAGE_SIZE = 50;
@@ -304,11 +306,16 @@ class WsHub {
   }
 
   broadcastBall(matchId: string, ball: BallRow, scoreboard: Scoreboard): void {
+    // Serialize ONCE and reuse the exact string for every socket in this match (zero DB work per client)
+    const payload = formatBallWsPayload(ball, scoreboard);
+    this.deliverLocalBall(matchId, payload);
+    redisPubSub.publish(matchId, payload);
+  }
+
+  private deliverLocalBall(matchId: string, payload: BallWsPayload): void {
     const room = this.clients.get(matchId);
     if (!room || room.size === 0) return;
 
-    // Serialize ONCE and reuse the exact string for every socket in this match (zero DB work per client)
-    const payload = formatBallWsPayload(ball, scoreboard);
     const serialized = JSON.stringify(payload);
     for (const state of room) {
       if (state.ws.readyState !== WebSocket.OPEN) continue;
@@ -352,7 +359,36 @@ class WsHub {
     });
   }
 
+  broadcastInningsSummary(
+    matchId: string,
+    summary: InningsHighlightSummary
+  ): void {
+    this.broadcastGeneric(matchId, {
+      type: "innings_summary",
+      matchId,
+      summary,
+    });
+  }
+
   broadcastGeneric(matchId: string, payload: unknown): void {
+    this.deliverLocalGeneric(matchId, payload);
+    redisPubSub.publish(matchId, payload);
+  }
+
+  deliverRemote(matchId: string, payload: unknown): void {
+    if (
+      payload &&
+      typeof payload === "object" &&
+      (payload as { type?: unknown }).type === "ball" &&
+      typeof (payload as { seq?: unknown }).seq === "number"
+    ) {
+      this.deliverLocalBall(matchId, payload as BallWsPayload);
+      return;
+    }
+    this.deliverLocalGeneric(matchId, payload);
+  }
+
+  private deliverLocalGeneric(matchId: string, payload: unknown): void {
     const room = this.clients.get(matchId);
     if (!room || room.size === 0) return;
     const serialized = JSON.stringify(payload);
@@ -361,6 +397,19 @@ class WsHub {
         state.ws.send(serialized);
       }
     }
+  }
+
+  close(): void {
+    if (!this.wss) return;
+    for (const client of this.wss.clients) {
+      try {
+        client.close(1001, "Server shutting down");
+      } catch {
+        // ignore close errors during shutdown
+      }
+    }
+    this.wss.close();
+    this.wss = null;
   }
 
   getClientCount(matchId?: string): number {

@@ -18,6 +18,7 @@ import { createSlidingWindowLimiter } from "../middleware/rateLimit.js";
 import {
   bowlNextBall,
   getCachedMatchMeta,
+  getMatchInningsSummaries,
   getMatchScoreboard,
   withMatchLock,
   type DeliveryOutcome,
@@ -182,6 +183,7 @@ router.get("/:id", asyncHandler(async (req: Request, res: Response) => {
       wsViewers: wsHub.getClientCount(matchId),
     },
     scoreboard: data.scoreboard,
+    inningsSummaries: getMatchInningsSummaries(matchId),
   });
 }));
 
@@ -286,6 +288,13 @@ router.post(
         };
       }
 
+      if (match.status === "completed" && match.id !== "demo") {
+        return {
+          status: 409 as const,
+          body: { error: "Match has completed; predictions are closed" },
+        };
+      }
+
       if (over > match.oversPerInnings) {
         return {
           status: 400 as const,
@@ -295,27 +304,38 @@ router.post(
         };
       }
 
-      // Rule 1: Reject predictions for any over that has already started or completed
-      // in the current cycle (or belongs to an innings already passed).
-      const inningsAlreadyPassed = innings < match.currentInnings;
-      const existingOverBalls = await db
-        .select({ id: balls.id })
-        .from(balls)
-        .where(
-          and(
-            eq(balls.matchId, matchId),
-            eq(balls.cycle, match.currentCycle),
-            eq(balls.innings, innings),
-            eq(balls.over, over)
-          )
-        )
-        .limit(1);
+      // On the looping 'demo' match, if the current cycle just completed, queue
+      // the prediction onto the upcoming cycle (currentCycle + 1) instead of
+      // saving it to the finished cycle where rollover would immediately void it.
+      const targetCycle =
+        match.status === "completed" && match.id === "demo"
+          ? match.currentCycle + 1
+          : match.currentCycle;
+      const isNextCycle = targetCycle > match.currentCycle;
 
-      if (inningsAlreadyPassed || existingOverBalls.length > 0) {
-        return {
-          status: 409 as const,
-          body: { error: "Predictions for this over are locked" },
-        };
+      // Rule 1: Reject predictions for any over that has already started or completed
+      // in the target cycle (or belongs to an innings already passed).
+      if (!isNextCycle) {
+        const inningsAlreadyPassed = innings < match.currentInnings;
+        const existingOverBalls = await db
+          .select({ id: balls.id })
+          .from(balls)
+          .where(
+            and(
+              eq(balls.matchId, matchId),
+              eq(balls.cycle, targetCycle),
+              eq(balls.innings, innings),
+              eq(balls.over, over)
+            )
+          )
+          .limit(1);
+
+        if (inningsAlreadyPassed || existingOverBalls.length > 0) {
+          return {
+            status: 409 as const,
+            body: { error: "Predictions for this over are locked" },
+          };
+        }
       }
 
       // Rule 2: One prediction per user per (match, cycle, innings, over). Never overwrite.
@@ -326,7 +346,7 @@ router.post(
           and(
             eq(predictions.userId, userId),
             eq(predictions.matchId, matchId),
-            eq(predictions.cycle, match.currentCycle),
+            eq(predictions.cycle, targetCycle),
             eq(predictions.innings, innings),
             eq(predictions.over, over)
           )
@@ -347,7 +367,7 @@ router.post(
             id: crypto.randomUUID(),
             matchId,
             userId,
-            cycle: match.currentCycle,
+            cycle: targetCycle,
             innings,
             over,
             bucket,
@@ -360,7 +380,9 @@ router.post(
           status: 201 as const,
           body: {
             prediction: created,
-            note: "Prediction locked in! Exact bucket: 10 pts, adjacent bucket: 3 pts.",
+            note: isNextCycle
+              ? `Queued for next match cycle (Match ${targetCycle}), Inn ${innings} Ov ${over}. Exact: 10 pts, adjacent: 3 pts.`
+              : "Prediction locked in! Exact bucket: 10 pts, adjacent bucket: 3 pts.",
           },
         };
       } catch (err) {

@@ -5,16 +5,35 @@ import { BallBadge } from "./BallBadge";
 export function CommentaryFeed({
   balls,
   latestSeq,
+  loading = false,
 }: {
   balls: Ball[];
   latestSeq: number | null;
+  loading?: boolean;
 }) {
   const ordered = [...balls].sort((a, b) => b.seq - a.seq);
+  const newest = ordered[0] ?? null;
+
+  if (loading && ordered.length === 0) {
+    return (
+      <div
+        aria-label="Loading ball-by-ball commentary"
+        className="space-y-2.5"
+      >
+        {[0, 1, 2].map((i) => (
+          <div
+            key={i}
+            className="h-20 rounded-xl border border-pitch-800 bg-pitch-900/70 animate-pulse"
+          />
+        ))}
+      </div>
+    );
+  }
 
   if (ordered.length === 0) {
     return (
       <div className="flex flex-col items-center justify-center rounded-xl border border-dashed border-pitch-700 bg-pitch-900/50 py-14 text-center">
-        <Radio className="h-7 w-7 text-turf-400 animate-pulse-glow" />
+        <Radio className="h-7 w-7 text-turf-400 animate-pulse-glow" aria-hidden="true" />
         <p className="mt-3 text-sm font-medium text-slate-200">
           Waiting for live deliveries...
         </p>
@@ -26,7 +45,12 @@ export function CommentaryFeed({
   }
 
   return (
-    <div className="space-y-2.5">
+    <section aria-label="Ball-by-ball commentary" className="space-y-2.5">
+      {newest && (
+        <div className="sr-only" aria-live="polite" aria-atomic="true">
+          Over {newest.overDisplay}: {newest.commentary}
+        </div>
+      )}
       {ordered.map((ball) => {
         const isFresh = latestSeq === ball.seq;
         const isHighlight = ball.isWicket || ball.runs === 6 || ball.runs === 4;
@@ -74,7 +98,7 @@ export function CommentaryFeed({
                   <div className="flex items-center gap-1.5 text-[10px] font-mono text-slate-500">
                     {ball.aiCommentary && (
                       <span className="inline-flex items-center gap-0.5 rounded-full bg-indigo-500/15 px-1.5 py-0.5 text-indigo-300 border border-indigo-500/30">
-                        <Sparkles className="h-2.5 w-2.5" />
+                        <Sparkles className="h-2.5 w-2.5" aria-hidden="true" />
                         AI
                       </span>
                     )}
@@ -89,6 +113,6 @@ export function CommentaryFeed({
           </article>
         );
       })}
-    </div>
+    </section>
   );
 }

@@ -53,4 +53,5 @@ export const env = {
   DEMO_RETENTION_DAYS: Math.max(1, Number(process.env.DEMO_RETENTION_DAYS ?? 3)),
   ENABLE_DEMO_SIMULATOR: (process.env.ENABLE_DEMO_SIMULATOR ?? "true") !== "false",
   ENABLE_AI_COMMENTARY: (process.env.ENABLE_AI_COMMENTARY ?? "true") !== "false",
+  REDIS_URL: (process.env.REDIS_URL ?? "").trim(),
 };

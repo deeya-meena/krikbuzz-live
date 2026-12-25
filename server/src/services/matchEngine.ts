@@ -18,7 +18,11 @@ import {
 } from "./scoring.js";
 import { getSquadForTeam } from "./squads.js";
 import { wsHub } from "./wsHub.js";
-import { generateBallCommentary } from "./gemini.js";
+import {
+  generateBallCommentary,
+  generateInningsSummary,
+  type InningsHighlightSummary,
+} from "./gemini.js";
 
 export type DeliveryOutcome =
   | { kind: "runs"; runs: 0 | 1 | 2 | 3 | 4 | 6 }
@@ -307,6 +311,13 @@ const matchStateCache = new Map<string, CachedMatchState>();
 const matchLocks = new Map<string, Promise<unknown>>();
 const persistQueues = new Map<string, Promise<void>>();
 const lastBroadcastSeqByMatch = new Map<string, number>();
+const inningsSummariesByMatch = new Map<string, InningsHighlightSummary[]>();
+
+export function getMatchInningsSummaries(
+  matchId: string
+): InningsHighlightSummary[] {
+  return inningsSummariesByMatch.get(matchId) ?? [];
+}
 
 const IDEMPOTENT_BALL_RETURN_COLS = `
   id,
@@ -667,6 +678,7 @@ async function bowlNextBallFast(
     resultText = null;
     cycleBalls = [];
     rolledOverCycle = true;
+    inningsSummariesByMatch.delete(matchId);
   }
 
   const match = state.match;
@@ -908,6 +920,23 @@ async function bowlNextBallFast(
   // 4) Asynchronous AI commentary enrichment (ONLY when at least 1 WS viewer is watching)
   if (wsHub.getClientCount(matchId) > 0) {
     void enrichBallCommentaryAsync(insertedBall, scoreboard);
+  }
+
+  // 5) G2: Generate & broadcast AI innings summary with 3 highlights when an innings ends
+  if (rolledOverInnings) {
+    const inn1SummaryBalls = cycleBallsAfter.filter((b) => b.innings === 1);
+    void generateAndBroadcastInningsSummaryAsync(
+      updatedMatchSnapshot,
+      scoreboard.innings1,
+      inn1SummaryBalls
+    );
+  } else if (nextStatus === "completed" && scoreboard.innings2) {
+    const inn2SummaryBalls = cycleBallsAfter.filter((b) => b.innings === 2);
+    void generateAndBroadcastInningsSummaryAsync(
+      updatedMatchSnapshot,
+      scoreboard.innings2,
+      inn2SummaryBalls
+    );
   }
 
   return {
@@ -1168,5 +1197,26 @@ async function enrichBallCommentaryAsync(
     wsHub.broadcastCommentaryUpdate(ball.matchId, ball.seq, aiText);
   } catch {
     // Non-fatal: ball was already stored and broadcast with quick commentary
+  }
+}
+
+async function generateAndBroadcastInningsSummaryAsync(
+  match: MatchRow,
+  inn: Scoreboard["innings1"],
+  inningsBalls: BallRow[]
+): Promise<void> {
+  try {
+    const summary = await generateInningsSummary(match, inn, inningsBalls);
+    const existing = inningsSummariesByMatch.get(match.id) ?? [];
+    const filtered = existing.filter(
+      (s) => !(s.cycle === summary.cycle && s.innings === summary.innings)
+    );
+    inningsSummariesByMatch.set(match.id, [...filtered, summary]);
+    wsHub.broadcastInningsSummary(match.id, summary);
+  } catch (err) {
+    console.warn(
+      `[innings-summary:${match.id}] Failed to generate summary:`,
+      err instanceof Error ? err.message : err
+    );
   }
 }

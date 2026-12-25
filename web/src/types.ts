@@ -170,6 +170,22 @@ export interface LeaderboardEntry {
   accuracy: number;
 }
 
+export interface InningsHighlightSummary {
+  matchId: string;
+  cycle: number;
+  innings: number;
+  battingTeam: string;
+  bowlingTeam: string;
+  runs: number;
+  wickets: number;
+  overs: string;
+  runRate: number;
+  headline: string;
+  highlights: [string, string, string];
+  source: "gemini" | "live-stats";
+  createdAt: string;
+}
+
 export interface ChatMessage {
   id: string;
   matchId: string;

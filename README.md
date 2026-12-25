@@ -5,8 +5,8 @@ Real-time cricket match centre built as a TypeScript monorepo (`/server` + `/web
 For system diagrams, PostgreSQL/Drizzle data model, real-time protocols, and engineering trade-offs, see [ARCHITECTURE.md](ARCHITECTURE.md).
 
 ## Stack
-- **Backend (`/server`)**: Node.js, Express, TypeScript, Drizzle ORM, Neon PostgreSQL (`pg`), native `ws` WebSockets, Zod validation, JWT auth (`jsonwebtoken` + `bcryptjs`), Google Gemini API (`GEMINI_API_KEY`) with optional `groq` / `openrouter` fallback.
-- **Frontend (`/web`)**: React, Vite, TypeScript, Tailwind CSS, `lucide-react` icons (mobile-first broadcast UI).
+- **Backend (`/server`)**: Node.js, Express, TypeScript, Drizzle ORM, Neon PostgreSQL (`pg`), native `ws` WebSockets, optional Redis pub/sub (`redis`), Zod validation, JWT auth (`jsonwebtoken` + `bcryptjs`), Google Gemini API (`GEMINI_API_KEY`) with optional `groq` / `openrouter` fallback.
+- **Frontend (`/web`)**: React, Vite, TypeScript, Tailwind CSS, `lucide-react` icons (mobile-first broadcast PWA with Service Worker, offline scorecard cache, Web Speech API voice Q&A, and opt-in wicket notifications).
 - **Tooling**: npm workspaces, `concurrently`, `tsx`, `drizzle-kit`, Node built-in `node:test`.
 
 ## Setup (Local Dev)
@@ -76,6 +76,7 @@ Copy [`.env.example`](.env.example) to `.env`. Never commit `.env` or real crede
 | `DEMO_RETENTION_DAYS` | `3` | No | Retention window for completed `demo` cycles (minimum `1`) |
 | `ENABLE_DEMO_SIMULATOR` | `true` | No | Set `false` to disable automatic `demo` ball generation on boot |
 | `ENABLE_AI_COMMENTARY` | `true` | No | Set `false` to keep ball-data-only template commentary even when an LLM key is set |
+| `REDIS_URL` | `""` | No | Optional Redis connection URL enabling multi-instance WebSocket pub/sub (`krikbuzz:ws:events`); inactive when empty |
 | `VITE_API_URL` | `""` (`http://localhost:3001` in `.env.example`) | No | Frontend API base URL for local dev (**omit in production single-service builds**) |
 | `VITE_WS_URL` | `""` (`ws://localhost:3001` in `.env.example`) | No | Frontend WebSocket base URL for local dev (**omit in production single-service builds**) |
 
@@ -107,22 +108,26 @@ Seeded matches:
 | Feature | Status | Notes |
 | --- | --- | --- |
 | Auth & RBAC (`signup`, `login`, `me`) | **Implemented** | `bcryptjs` (cost 10), stateless JWT Bearer auth, server-enforced `role: "fan"` on signup, 20 req / 60s per-IP rate limit on auth routes. |
-| Multi-match centre (`demo`, `eng-sa-clash`) | **Implemented** | Lightweight `GET /api/matches` summaries with score line, `lastSeq`, and `wsViewers`; full `GET /api/matches/:id` scoreboard. |
-| Real-time ball streaming (`WS /ws`) | **Implemented** | Paged replay (`50` first page, `500` subsequent), `1 MiB` `bufferedAmount` backpressure, live frame buffering & dedup, single-serialize broadcast, `25s` ping/pong heartbeat, client exponential backoff reconnect (`1s` → `8s`). |
+| Multi-match centre (`demo`, `eng-sa-clash`) | **Implemented** | Lightweight `GET /api/matches` summaries with score line, `lastSeq`, and `wsViewers`; full `GET /api/matches/:id` scoreboard + `inningsSummaries`. |
+| Real-time ball streaming (`WS /ws`) | **Implemented** | Paged replay (`50` first page, `500` subsequent), `1 MiB` `bufferedAmount` backpressure, live frame buffering & dedup, single-serialize broadcast, `25s` ping/pong heartbeat, client exponential backoff reconnect (`1s` → `8s`), graceful `wsHub.close()` on shutdown. |
 | Historical ball catch-up (`GET /api/matches/:id/balls`) | **Implemented** | Indexed `(match_id, seq)` query, strictly `seq > since`, no hidden row limit, gzip compression above `1024` bytes. |
 | Live scoreboard & scorecard | **Implemented** | Derived strictly from recorded cycle deliveries: runs, wickets, legal balls, overs, CRR, RRR, target, live chase `resultText`, batting/bowling tables, extras breakdown, partnership, current over pills. |
 | Ball-by-ball commentary | **Implemented** | Immediate varied ball-data-only template line + async AI enrichment (only when ≥1 WS viewer is connected), validated for ≤20 words, 1 sentence, and allowed player names only. |
-| Over run predictions & leaderboard | **Implemented** | Buckets `0-5`, `6-10`, `11+`; exact `+10`, adjacent `+3`, opposite `0`; HTTP `409` for started/passed/duplicate overs; async over-end settlement + startup/rollover reconciliation; `void` rows excluded from counts/accuracy. |
-| Live fan chat & moderation | **Implemented** | Auth required, `5 msgs / 10s` per-user sliding-window limit (`429`), local leetspeak/symbol/regex pre-check (`422`), Gemini moderation (`3s` timeout, fail open), WS broadcast. |
-| Ask AI (`POST /api/matches/:id/ask`) | **Implemented** | Local intent routing across 21 match intents + `off_topic` refusal (never calls Gemini for off-topic/unmatched questions), DB-computed facts, optional Gemini/fallback phrasing (`2.5s` timeout) validated to preserve exact numbers. `15 req / 30s` rate limit. |
-| Admin Umpire Console (`POST /api/matches/:id/simulate`) | **Implemented** | Admin-only random ball, forced outcomes (`Dot`, `+1`, `4!`, `6!`, `W`, `WD`, `NB` in UI; API also accepts `runs: 2|3`, `noball` bat runs, `count` 1–12), start/stop auto loop. `bye`/`legbye` are generated randomly by the engine but not exposed as UI buttons or forced API outcomes. |
+| AI innings summary (3 highlights) | **Implemented** | Triggered when Innings 1 or Innings 2 ends. Generates a headline + 3 grounded highlights (top batter, top bowler/extras, highest-scoring over + boundaries), optionally rephrased by Gemini with exact-number validation (`source: "gemini" \| "live-stats"`), broadcast over WS (`type: "innings_summary"`), and returned on `GET /api/matches/:id`. |
+| Over run predictions & leaderboard | **Implemented** | Buckets `0-5`, `6-10`, `11+`; exact `+10`, adjacent `+3`, opposite `0`; HTTP `409` for started/passed/duplicate overs and completed non-demo matches (queues `demo` rollover picks onto `currentCycle + 1`); async over-end settlement + startup/rollover reconciliation; `void` rows excluded from counts/accuracy. |
+| Live fan chat & moderation | **Implemented** | Auth required, `5 msgs / 10s` per-user sliding-window limit (`429` with `retryAfterSeconds` shown in UI), local leetspeak/symbol/regex pre-check (`422`), Gemini moderation (`3s` timeout, fail open), WS broadcast. |
+| Ask AI + Voice Q&A (`POST /api/matches/:id/ask`) | **Implemented** | Local intent routing across 21 match intents + `off_topic` refusal (never calls Gemini for off-topic/unmatched questions), DB-computed facts, optional Gemini/fallback phrasing (`2.5s` timeout) validated to preserve exact numbers. `15 req / 30s` rate limit. Includes Web Speech API (`SpeechRecognition` / `webkitSpeechRecognition`) mic input button with auto-submit. |
+| Admin Umpire Console (`POST /api/matches/:id/simulate`) | **Implemented** | Admin-only random ball, forced outcomes (`Dot`, `+1`, `4!`, `6!`, `W`, `WD`, `NB` in UI; API also accepts `runs: 2\|3`, `noball` bat runs, `count` 1–12), start/stop auto loop. `bye`/`legbye` are generated randomly by the engine but not exposed as UI buttons or forced API outcomes. |
 | Demo cycle retention | **Implemented** | Hourly background cleanup deletes completed `demo` cycles older than `DEMO_RETENTION_DAYS`, skips during active WS replays, never resets `matches.last_seq`. |
 | LLM failover & circuit breaker | **Implemented** | Ordered `GEMINI_MODELS`, remembers last working model, opens circuit `60s` after 3 total failures (or `15m` / `Retry-After` on `429` quota), optional `groq` / `openrouter` fallback, per-minute metrics log. |
-| Mobile-first responsive UI | **Implemented** | Desktop 2-column match centre + mobile 5-tab bottom nav (`Live`, `Card`, `Predict`, `Chat`, `Ask AI`). |
-| Multi-instance horizontal scaling | **Not implemented** | `matchStateCache`, `matchLocks`, `wsHub`, rate limiters, and circuit breaker are in-process memory (single-service design). |
+| Mobile-first responsive & accessible UI | **Implemented** | Desktop 2-column match centre + mobile 5-tab bottom nav (`Live`, `Card`, `Predict`, `Chat`, `Ask AI`), skip-to-content link, `:focus-visible` outlines, pinch-zoom enabled, `AuthModal` dialog/focus-trap/`Escape`, `role="tablist"`/`tab` + arrow-key nav, `aria-live` updates, `role="alert"` errors, descriptive `BallBadge` labels, loading skeletons, and Retry banner. |
+| Offline PWA scorecard | **Implemented** | `manifest.webmanifest`, SVG app icon, Service Worker (`sw.js`: cache-first static shell, network-first + cache fallback for `/api/matches/*` GET), and `localStorage` scorecard + innings-summary snapshot fallback with offline status banner. |
+| Wicket browser notifications | **Implemented** | Opt-in header bell toggle using `Notification` API / Service Worker `showNotification` for live wicket balls only (`seq`-deduplicated so WS replay never spams old wickets). |
+| Multi-instance WS pub/sub (Redis) | **Implemented (optional)** | When `REDIS_URL` is set, `wsHub` publishes/subscribes on `krikbuzz:ws:events` with `instanceId` deduplication. `matchStateCache`, `matchLocks`, rate limiters, and circuit breaker remain in-process memory. |
+| Background Web Push (VAPID / closed tab) | **Not implemented** | Wicket alerts run while the tab is open/backgrounded via live WS + Service Worker `showNotification`. |
 | Refresh tokens / logout revocation / password reset | **Not implemented** | Uses stateless Bearer JWTs stored in `localStorage`. |
 | Admin UI for creating matches / editing squads | **Not implemented** | Matches are seeded in `server/src/db/seed.ts`; squads are static in `server/src/services/squads.ts`. |
-| Frontend unit / E2E tests & CI pipeline | **Not implemented** | Backend pure logic has 38 `node:test` unit tests; live API/WS checks are CLI scripts in `server/scripts/`. |
+| Frontend unit / E2E tests & CI pipeline | **Not implemented** | Backend pure logic has 43 `node:test` unit tests; live API/WS checks are CLI scripts in `server/scripts/`. |
 | Versioned SQL migration files | **Not implemented** | Schema sync uses `drizzle-kit push --force`. |
 
 ## Testing & Verification Scripts
@@ -134,13 +139,14 @@ Powered by Node's built-in `node:test` runner via `tsx` (`server/src/tests/*.tes
 - `scoring.test.ts`: `formatOvers`, `computeRunRate`, prediction buckets/scoring (`10` / `3` / `0`), extras, batter/bowler stats, partnerships, and `requiredRunRate`
 - `commentary-validator.test.ts`: length/sentence limits, quote stripping, allowed batter/bowler/dismissed names, hallucinated squad/scoreboard names, and case-sensitive ambiguous names
 - `ask-phrasing.test.ts`: verifies `/ask` AI rewording preserves exact numbers and rejects altered or invented numbers
+- `innings-summary.test.ts`: verifies deterministic 3-highlight innings summaries and JSON/number validation for AI-reworded summaries
 - `moderation.test.ts`: local profanity, self-harm, violent threats, leetspeak/symbol/repeat evasion, hate speech, and safe cricket banter
 
 Verified output:
 ```text
-ℹ tests 38
-ℹ suites 9
-ℹ pass 38
+ℹ tests 43
+ℹ suites 11
+ℹ pass 43
 ℹ fail 0
 ```
 
@@ -191,9 +197,9 @@ npm start       # Starts Express serving /web/dist, /api, and /ws on $PORT
 - `POST /api/auth/login` `{email, password}` → `{"token","user"}`
 - `GET /api/auth/me` (Bearer auth) → `{"user"}`
 - `GET /api/matches` (lightweight summaries with score line, `lastSeq`, `wsViewers`)
-- `GET /api/matches/:id` (full scoreboard with batting, bowling & recent balls)
+- `GET /api/matches/:id` (full scoreboard with batting, bowling, recent balls & `inningsSummaries`)
 - `GET /api/matches/:id/balls?since=<seq>` → `{"balls":[...],"lastSeq":<int>}` ordered strictly by `seq > since` (gzip enabled)
-- `WS /ws?matchId=<id>&since=<seq>` → replays missed balls in order, then streams live balls (`{"type":"ball","seq":<int>,...}` plus `commentary`, `chat`, and `leaderboard_updated` frames)
+- `WS /ws?matchId=<id>&since=<seq>` → replays missed balls in order, then streams live balls (`{"type":"ball","seq":<int>,...}` plus `commentary`, `chat`, `leaderboard_updated`, and `innings_summary` frames)
 - `POST /api/matches/:id/predictions` `{innings, over, bucket}` (`"0-5" | "6-10" | "11+"`)
 - `GET /api/matches/:id/predictions/me` (Bearer auth) → `{"predictions":[...]}`
 - `GET /api/matches/:id/leaderboard`
@@ -227,6 +233,7 @@ npm start       # Starts Express serving /web/dist, /api, and /ws on $PORT
 | Feature | Provider / Model Chain | Guardrails & Fallbacks | Timeout |
 | --- | --- | --- | --- |
 | Live ball commentary | `GEMINI_MODELS` → optional `groq` / `openrouter` | Only runs when ≥1 WS viewer is connected. Prompt receives ball fields only (no match stats/context). `validateBallCommentary` enforces ≤20 words, 1 sentence, and input-only player names; falls back to varied ball-data-only templates. | `4s` |
+| Innings summary (3 highlights) | `GEMINI_MODELS` → optional `groq` / `openrouter` | Triggered at end of Innings 1 and 2 from DB-computed innings facts. `validateInningsSummaryJson` enforces valid JSON, exact 3 highlights, and zero invented numbers; falls back to `source: "live-stats"`. | `4s` |
 | Chat moderation | Local regex/leetspeak pre-check → `GEMINI_MODELS` → optional fallback | Obvious abuse/threats/self-harm rejected locally (`422`) before any LLM call; ambiguous messages sent to Gemini JSON classifier (`{"flagged", "reason"}`), failing open on timeout/error. | `3s` |
 | Ask AI phrasing | Local intent router (21 intents + `off_topic`) → DB facts → `GEMINI_MODELS` → optional fallback | Off-topic/unmatched queries return `source: "refusal"` without calling any LLM. `validateAskPhrasing` verifies every number in the reworded sentence exists in the DB fact; otherwise returns deterministic `source: "live-stats"`. | `2.5s` |
 
@@ -238,5 +245,6 @@ Outbound LLM calls are counted in a 60s sliding window and logged every minute a
 | 2026-12-23 | AI coding assistant | Initial monorepo scaffolding, Drizzle schema, Express/WS backend, React/Tailwind frontend, and verification scripts (`c0500b2`). | Replaced/hardened in follow-up commits below. |
 | 2026-12-23 | AI coding assistant | Extracted pure helpers (`moderation.ts`, `commentaryValidator.ts`, `askValidator.ts`), converted checks to `node:test` unit tests (`38/38`), hardened DB client errors, prediction locking, auth rate limits, WS replay debounce, and status labels (`05fec77`–`410aca8`). | `npm test` passing (38/38) and stabilized live verification scripts in `server/scripts/`. |
 | 2026-12-25 | Antigravity (Gemini Helium High) | Audited codebase, `.env.example`, routes, schema, and tests; expanded `README.md` (setup, `.env.example` table, test logins, feature status, AI usage log) and added `ARCHITECTURE.md` (diagrams, data model, trade-offs). | Verified `npm test` (`38/38` pass) and cross-checked every endpoint, table column, index, env var, and script name against source files. |
+| 2026-12-25 | Antigravity (Gemini Helium High) | Fixed prediction rollover/over-break/chat-error edge cases; implemented M7 accessibility/loading/error states, G2 AI innings summary (3 highlights), optional G1 Redis WS pub/sub (`REDIS_URL`), Voice Ask AI, offline PWA (`sw.js` + `manifest.webmanifest` + `localStorage` cache), opt-in wicket notifications, and updated `README.md` & `ARCHITECTURE.md`. | Verified `npm test` (`43/43` pass) and `npm run build` (`web` + `server` exit `0`). |
 
 > Add any earlier prompt/decision notes from your own build sessions here if needed.

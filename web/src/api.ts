@@ -1,6 +1,7 @@
 import type {
   Ball,
   ChatMessage,
+  InningsHighlightSummary,
   LeaderboardEntry,
   MatchSummary,
   Prediction,
@@ -85,9 +86,11 @@ export const api = {
   getMatches: () => apiFetch<{ matches: MatchSummary[] }>("/api/matches"),
 
   getMatch: (id: string) =>
-    apiFetch<{ match: MatchSummary; scoreboard: Scoreboard }>(
-      `/api/matches/${encodeURIComponent(id)}`
-    ),
+    apiFetch<{
+      match: MatchSummary;
+      scoreboard: Scoreboard;
+      inningsSummaries?: InningsHighlightSummary[];
+    }>(`/api/matches/${encodeURIComponent(id)}`),
 
   getBalls: (id: string, since = 0) =>
     apiFetch<{ balls: Ball[]; lastSeq: number }>(

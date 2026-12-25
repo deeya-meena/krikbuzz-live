@@ -6,8 +6,9 @@ This document describes the runtime architecture, PostgreSQL/Drizzle data model,
 
 ```mermaid
 flowchart LR
-  subgraph Client["Browser Client (/web — React + Vite + Tailwind)"]
-    UI["Match Centre UI\n(ScoreboardHero, CommentaryFeed,\nScorecardPanel, PredictPanel,\nChatPanel, AskAiPanel, AdminBar)"]
+  subgraph Client["Browser Client (/web — React + Vite + Tailwind PWA)"]
+    UI["Match Centre UI\n(ScoreboardHero, CommentaryFeed, InningsSummaryCard,\nScorecardPanel, PredictPanel, ChatPanel, AskAiPanel, AdminBar)"]
+    SW["Service Worker (sw.js)\n(offline shell + /api/matches cache\n+ wicket notifications)"]
     WSClient["WebSocket Client\n(auto-reconnect, since=lastSeq)"]
     APIClient["REST Client\n(web/src/api.ts)"]
   end
@@ -27,12 +28,14 @@ flowchart LR
 
   subgraph External["External Services"]
     Neon[("Neon PostgreSQL\n(pg Pool, max=6, SSL)")]
+    Redis[("Optional Redis\n(krikbuzz:ws:events pub/sub)")]
     Gemini["Google Gemini API\n(GEMINI_MODELS failover)"]
     FallbackLLM["Optional Fallback LLM\n(groq / openrouter)"]
   end
 
   UI --> APIClient
   UI --> WSClient
+  UI -.-> SW
   APIClient -->|"HTTPS / JSON + Bearer JWT"| Express
   WSClient <-->|"WSS /ws?matchId=<id>&since=<seq>"| WsHub
 
@@ -48,11 +51,12 @@ flowchart LR
   Sim -->|"bowlNextBall('demo')"| Engine
   Retention -->|"DELETE old completed cycles\n(skipped if active WS replay)"| Neon
   Engine -->|"ON CONFLICT DO NOTHING\n(single insert critical path)"| Neon
-  Engine -->|"broadcastBall / commentary /\nleaderboard_updated"| WsHub
+  Engine -->|"broadcastBall / commentary /\nleaderboard_updated / innings_summary"| WsHub
   MatchRoutes -->|"broadcastChat"| WsHub
+  WsHub -.->|"PUBLISH / SUBSCRIBE\n(when REDIS_URL set)"| Redis
   WsHub -->|"indexed replay pages\n(50 then 500 rows)"| Neon
 
-  Engine -.->|"async AI commentary\n(only if viewers > 0)"| AI
+  Engine -.->|"async AI commentary\n(only if viewers > 0)\n+ innings summary"| AI
   AI --> Gemini
   AI -.->|"on failure / open circuit"| FallbackLLM
 ```
@@ -237,7 +241,8 @@ All foreign keys (`match_id`, `user_id`) use `ON DELETE CASCADE`.
 - `matchLocks`: Promise-chain mutex per `matchId`.
 - `persistQueues`: FIFO async queue for off-critical-path `matches` row metadata updates (`WHERE last_seq < $nextSeq`).
 - `lastBroadcastSeqByMatch`: prevents duplicate WS ball broadcasts across retries.
-- `wsHub`: room map (`Map<matchId, Set<ClientState>>`) and `activeReplays` counter (blocks `demoRetention` while a replay is running).
+- `inningsSummariesByMatch`: stores the current cycle's generated `InningsHighlightSummary` entries per match (cleared on cycle rollover).
+- `wsHub`: room map (`Map<matchId, Set<ClientState>>`), `activeReplays` counter (blocks `demoRetention` while a replay is running), and optional `redisPubSub` fan-out across instances (`krikbuzz:ws:events`, deduplicated by `instanceId`).
 - Rate limiters (`authRateLimiter` 20/60s per IP, `chatRateLimiter` 5/10s per user, `askRateLimiter` 15/30s per user) and LLM circuit breaker + 60s call metrics window.
 
 ## API & WebSocket Protocol Summary
@@ -249,9 +254,9 @@ All foreign keys (`match_id`, `user_id`) use `ON DELETE CASCADE`.
 | `POST` | `/api/auth/login` | Public, 20/60s/IP | Verifies `bcryptjs` hash, returns `{"token","user"}` |
 | `GET` | `/api/auth/me` | Bearer JWT | Returns current `{"user"}` |
 | `GET` | `/api/matches` | Public | Lightweight match summaries + `score`, `lastSeq`, `wsViewers` |
-| `GET` | `/api/matches/:id` | Public | Full scoreboard with batting, bowling, extras, recent balls |
+| `GET` | `/api/matches/:id` | Public | Full scoreboard with batting, bowling, extras, recent balls & `inningsSummaries` |
 | `GET` | `/api/matches/:id/balls?since=<seq>` | Public | All balls with `seq > since` ordered ASC (`gzip` when >1024 B and accepted) |
-| `WS` | `/ws?matchId=<id>&since=<seq>` | Public | Paged replay + live frames (`ball`, `commentary`, `chat`, `leaderboard_updated`) |
+| `WS` | `/ws?matchId=<id>&since=<seq>` | Public | Paged replay + live frames (`ball`, `commentary`, `chat`, `leaderboard_updated`, `innings_summary`) |
 | `POST` | `/api/matches/:id/predictions` | Bearer JWT | Lock prediction for unstarted future over (`409` on locked/duplicate, `400` on invalid bucket/over) |
 | `GET` | `/api/matches/:id/predictions/me` | Bearer JWT | Latest 20 predictions for current user on match |
 | `GET` | `/api/matches/:id/leaderboard` | Public | Top 50 ranked by points, exact hits, name (`void` excluded) |
@@ -265,7 +270,7 @@ All foreign keys (`match_id`, `user_id`) use `ON DELETE CASCADE`.
 | Decision | Benefit | Cost / Limitation | What to change at larger scale |
 | --- | --- | --- | --- |
 | **Single-service Node.js host** (Express serves `/web/dist`, `/api`, `/ws` on one `PORT`) | Zero CORS/cookie friction, single deploy, `window.location.host` WS URL works automatically on any domain. | Couples frontend static serving and backend compute; cannot scale UI edge cache independently from WS nodes. | Put `/web/dist` behind a CDN and route `/api` + `/ws` via reverse proxy. |
-| **In-memory per-match mutex, cache & rate limiters** instead of Redis | Zero extra infrastructure, sub-millisecond reads for `/matches`, `/ask`, and lock coordination. | Single-process only; horizontal scaling would split `wsHub` rooms, `matchStateCache`, locks, and rate limits. | Move locks/pub-sub/rate limits/cache to Redis (or sticky-routed match shards) and broadcast across nodes via Redis Pub/Sub. |
+| **Optional Redis Pub/Sub (`REDIS_URL`) + in-memory cache/locks/rate limiters** | Zero extra infrastructure in single-instance mode; drop-in multi-instance WS fan-out on `krikbuzz:ws:events` (`instanceId` dedup) when `REDIS_URL` is configured. | `matchStateCache`, `matchLocks`, `inningsSummariesByMatch`, and rate limiters remain per-process; horizontal scaling still needs shared locks/rate limits and simulator leader election (`ENABLE_DEMO_SIMULATOR=false` on replicas). | Move locks, rate limits, scoreboard/summary snapshots, and simulator leadership to Redis or dedicated worker processes. |
 | **Single-insert critical path + async side effects** | Keeps `bowlNextBall` critical path to 1 PostgreSQL round-trip (~10–40ms same-region) and guarantees steady `2500ms` ticks without blocking on AI or prediction queries. | `matches.last_seq`, predictions, and AI commentary trail slightly behind the initial ball broadcast; process crash mid-flight relies on startup `MAX(seq)` sync and `reconcileUnsettledPredictions`. | Use an outbox/job queue (e.g., pg-boss or BullMQ) if durable guaranteed side-effect delivery is required. |
 | **Derived scoreboard from `cycleBalls`** instead of persisting aggregate columns | Impossible for scoreboard totals, run rates, or chase banners to drift out of sync with recorded balls. | Rebuilds innings summaries on read (cheap for 6-over T6 cycles: ≤~80 balls/cycle). | Cache computed `Scoreboard` per `lastSeq` or store snapshots for 50-over ODI / high-ball-count matches. |
 | **Native `ws` with `50`/`500` paged replay & single-serialize fan-out** vs Socket.IO | Minimal overhead, fast time-to-first-ball on `since=0`, explicit `bufferedAmount` backpressure, and zero per-client JSON serialization cost during live fan-out. | No built-in Socket.IO fallback transports, rooms abstraction, or automatic acks; reconnect logic is written explicitly in `web/src/App.tsx`. | Add WS compression negotiation (`permessage-deflate`) or a dedicated WS gateway/edge fan-out layer for 10k+ concurrent viewers. |

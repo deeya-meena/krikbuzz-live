@@ -6,9 +6,40 @@ interface Props {
   match: MatchSummary;
   scoreboard: Scoreboard | null;
   latestBall: Ball | null;
+  loading?: boolean;
 }
 
-export function ScoreboardHero({ match, scoreboard, latestBall }: Props) {
+export function ScoreboardHero({
+  match,
+  scoreboard,
+  latestBall,
+  loading = false,
+}: Props) {
+  if (loading && !scoreboard) {
+    return (
+      <section
+        aria-label="Loading live scoreboard"
+        className="rounded-2xl border border-pitch-700/80 bg-pitch-900 p-5 space-y-4 animate-pulse"
+      >
+        <div className="flex justify-between">
+          <div className="h-5 w-40 rounded bg-pitch-800" />
+          <div className="h-5 w-24 rounded bg-pitch-800" />
+        </div>
+        <div className="flex flex-col sm:flex-row sm:items-end sm:justify-between gap-4">
+          <div className="space-y-2">
+            <div className="h-4 w-44 rounded bg-pitch-800" />
+            <div className="h-12 w-56 rounded bg-pitch-800" />
+          </div>
+          <div className="grid grid-cols-3 gap-2">
+            <div className="h-14 w-20 rounded-xl bg-pitch-800" />
+            <div className="h-14 w-20 rounded-xl bg-pitch-800" />
+            <div className="h-14 w-20 rounded-xl bg-pitch-800" />
+          </div>
+        </div>
+      </section>
+    );
+  }
+
   const activeInn =
     scoreboard?.currentInnings === 2 && scoreboard.innings2
       ? scoreboard.innings2
@@ -28,7 +59,16 @@ export function ScoreboardHero({ match, scoreboard, latestBall }: Props) {
   const isUpcoming = (scoreboard?.status ?? match.status) === "upcoming";
 
   return (
-    <section className="relative overflow-hidden rounded-2xl border border-pitch-700/80 bg-gradient-to-br from-pitch-900 via-pitch-850 to-pitch-900 p-4 sm:p-5 shadow-2xl shadow-black/40">
+    <section
+      aria-label="Live scoreboard"
+      className="relative overflow-hidden rounded-2xl border border-pitch-700/80 bg-gradient-to-br from-pitch-900 via-pitch-850 to-pitch-900 p-4 sm:p-5 shadow-2xl shadow-black/40"
+    >
+      {scoreboard && (
+        <div className="sr-only" aria-live="polite" aria-atomic="true">
+          {scoreboard.battingTeam} {scoreboard.runs} for {scoreboard.wickets} in{" "}
+          {scoreboard.overs} overs.
+        </div>
+      )}
       {/* Subtle broadcast glow strip */}
       <div className="pointer-events-none absolute -top-20 right-0 h-44 w-72 rounded-full bg-turf-500/10 blur-3xl" />
 

@@ -6,6 +6,7 @@ import type { ChatMessage, User } from "../types";
 interface Props {
   matchId: string;
   messages: ChatMessage[];
+  loading?: boolean;
   token: string | null;
   user: User | null;
   onRequireAuth: () => void;
@@ -14,6 +15,7 @@ interface Props {
 export function ChatPanel({
   matchId,
   messages,
+  loading = false,
   token,
   user,
   onRequireAuth,
@@ -23,8 +25,14 @@ export function ChatPanel({
   const [errorBanner, setErrorBanner] = useState<{
     status: number;
     message: string;
+    retryAfterSeconds?: number;
   } | null>(null);
   const bottomRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    setErrorBanner(null);
+    setText("");
+  }, [matchId]);
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: "smooth" });
@@ -46,7 +54,15 @@ export function ChatPanel({
       setText("");
     } catch (err) {
       if (err instanceof ApiError) {
-        setErrorBanner({ status: err.status, message: err.message });
+        const retryAfter =
+          typeof err.data?.retryAfterSeconds === "number"
+            ? err.data.retryAfterSeconds
+            : undefined;
+        setErrorBanner({
+          status: err.status,
+          message: err.message,
+          retryAfterSeconds: retryAfter,
+        });
       } else {
         setErrorBanner({ status: 500, message: "Failed to send message" });
       }
@@ -60,14 +76,23 @@ export function ChatPanel({
       <div className="flex items-center justify-between border-b border-pitch-800 bg-pitch-850 px-4 py-2.5">
         <span className="text-sm font-semibold text-white">Live Fan Chat</span>
         <span className="inline-flex items-center gap-1 rounded-full bg-turf-500/10 border border-turf-500/25 px-2 py-0.5 text-[10px] font-medium text-turf-400">
-          <ShieldCheck className="h-3 w-3" />
+          <ShieldCheck className="h-3 w-3" aria-hidden="true" />
           AI Moderated • 5/10s
         </span>
       </div>
 
       {/* Message stream */}
-      <div className="flex-1 overflow-y-auto p-3 space-y-2">
-        {messages.length === 0 ? (
+      <div
+        role="log"
+        aria-live="polite"
+        aria-label="Fan chat messages"
+        className="flex-1 overflow-y-auto p-3 space-y-2"
+      >
+        {loading ? (
+          <div className="py-12 text-center text-xs text-slate-400">
+            Loading chat messages...
+          </div>
+        ) : messages.length === 0 ? (
           <div className="py-12 text-center text-xs text-slate-500">
             No fan messages yet. Start the banter!
           </div>
@@ -113,11 +138,18 @@ export function ChatPanel({
 
       {/* Moderation / rate-limit alert */}
       {errorBanner && (
-        <div className="mx-3 mb-2 flex items-start gap-2 rounded-lg border border-flare-500/40 bg-flare-500/10 px-3 py-2 text-xs text-flare-300">
-          <AlertTriangle className="h-3.5 w-3.5 shrink-0 mt-0.5" />
+        <div
+          role="alert"
+          className="mx-3 mb-2 flex items-start gap-2 rounded-lg border border-flare-500/40 bg-flare-500/10 px-3 py-2 text-xs text-flare-300"
+        >
+          <AlertTriangle className="h-3.5 w-3.5 shrink-0 mt-0.5" aria-hidden="true" />
           <span>
             {errorBanner.status === 429
-              ? "Slow down, max 5 messages per 10 seconds"
+              ? `Slow down, max 5 messages per 10 seconds${
+                  errorBanner.retryAfterSeconds
+                    ? ` (retry in ${errorBanner.retryAfterSeconds}s)`
+                    : ""
+                }`
               : errorBanner.status === 422
               ? errorBanner.message || "That message was blocked by moderation"
               : errorBanner.message}
@@ -137,6 +169,7 @@ export function ChatPanel({
           placeholder={
             user ? "Drop a reaction..." : "Sign in to join live chat..."
           }
+          aria-label="Chat message"
           maxLength={500}
           className="flex-1 rounded-lg border border-pitch-700 bg-pitch-900 px-3 py-2 text-sm text-white placeholder:text-slate-500 focus:border-turf-400 focus:outline-none"
         />
@@ -146,7 +179,7 @@ export function ChatPanel({
           className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-turf-500 text-pitch-950 hover:bg-turf-400 disabled:opacity-40 transition-colors"
           aria-label="Send message"
         >
-          <Send className="h-4 w-4" />
+          <Send className="h-4 w-4" aria-hidden="true" />
         </button>
       </form>
     </div>

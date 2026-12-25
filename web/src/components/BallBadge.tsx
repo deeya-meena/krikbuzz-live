@@ -31,6 +31,18 @@ export function getBallTone(ball: Ball): string {
   return "bg-sky-500/15 text-sky-200 border-sky-500/35";
 }
 
+export function getBallAriaLabel(ball: Ball): string {
+  if (ball.isWicket) return `Over ${ball.overDisplay}: wicket (${ball.wicketType ?? "out"})`;
+  if (ball.extraType === "wide") return `Over ${ball.overDisplay}: wide, ${ball.extras} extra`;
+  if (ball.extraType === "noball")
+    return `Over ${ball.overDisplay}: no-ball${ball.runs > 0 ? `, ${ball.runs} off the bat` : ""}`;
+  if (ball.extraType === "bye") return `Over ${ball.overDisplay}: ${ball.extras} bye${ball.extras === 1 ? "" : "s"}`;
+  if (ball.extraType === "legbye")
+    return `Over ${ball.overDisplay}: ${ball.extras} leg bye${ball.extras === 1 ? "" : "s"}`;
+  if (ball.runs === 0) return `Over ${ball.overDisplay}: dot ball`;
+  return `Over ${ball.overDisplay}: ${ball.runs} run${ball.runs === 1 ? "" : "s"}`;
+}
+
 export function BallBadge({
   ball,
   size = "md",
@@ -49,6 +61,8 @@ export function BallBadge({
 
   return (
     <span
+      role="img"
+      aria-label={getBallAriaLabel(ball)}
       className={`inline-flex items-center justify-center rounded-full border font-mono font-bold tracking-tight tabular-nums select-none ${dims} ${getBallTone(
         ball
       )} ${animate ? "animate-pop-in" : ""}`}

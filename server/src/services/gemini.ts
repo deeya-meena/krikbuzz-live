@@ -8,11 +8,20 @@ import {
 } from "./moderation.js";
 import { validateBallCommentary } from "./commentaryValidator.js";
 import { validateAskPhrasing } from "./askValidator.js";
+import {
+  buildDeterministicInningsSummary,
+  validateInningsSummaryJson,
+  type InningsHighlightSummary,
+} from "./inningsSummary.js";
+import type { InningsSummary } from "./scoring.js";
 
 export {
+  buildDeterministicInningsSummary,
   checkLocalModeration,
   validateAskPhrasing,
   validateBallCommentary,
+  validateInningsSummaryJson,
+  type InningsHighlightSummary,
   type ModerationResult,
 };
 
@@ -1343,5 +1352,44 @@ export async function answerMatchQuestion(
     answer: factAnswer,
     source: "live-stats",
     intent,
+  };
+}
+
+export async function generateInningsSummary(
+  match: MatchRow,
+  inn: InningsSummary,
+  inningsBalls: BallRow[]
+): Promise<InningsHighlightSummary> {
+  const base = buildDeterministicInningsSummary(match, inn, inningsBalls);
+
+  if (!env.GEMINI_API_KEY && !env.LLM_FALLBACK_API_KEY) {
+    return base;
+  }
+
+  const factCorpus = [base.headline, ...base.highlights].join("\n");
+  const raw = await callGemini(
+    `Rewrite the cricket innings summary below into crisp JSON with exactly 1 headline sentence and 3 highlight bullets.\nPreserve EVERY player name, team name, and number EXACTLY. Do NOT invent any new stats, shots, or facts.\nRespond with ONLY raw JSON: {"headline":"...","highlights":["...","...","..."]}\n\nFACTS:\n${factCorpus}`,
+    "You summarize completed cricket innings strictly from provided facts. Never invent or alter numbers. Return only raw JSON.",
+    0.3,
+    240,
+    GEMINI_COMMENTARY_TIMEOUT_MS,
+    "innings-summary"
+  );
+
+  if (!raw) return base;
+
+  const validated = validateInningsSummaryJson(raw, base);
+  if (!validated) {
+    console.warn(
+      `[gemini:innings-summary] Rejected summary for match=${match.id} inn=${inn.innings}; using deterministic facts`
+    );
+    return base;
+  }
+
+  return {
+    ...base,
+    headline: validated.headline,
+    highlights: validated.highlights,
+    source: "gemini",
   };
 }

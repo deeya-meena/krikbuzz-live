@@ -21,8 +21,48 @@ interface Props {
   token: string | null;
   user: User | null;
   leaderboard: LeaderboardEntry[];
+  leaderboardLoading?: boolean;
   onRefreshLeaderboard: () => void;
   onRequireAuth: () => void;
+}
+
+function getSuggestedTarget(scoreboard: Scoreboard | null): {
+  innings: number;
+  over: number;
+} {
+  if (!scoreboard) return { innings: 1, over: 1 };
+  const maxOvers = scoreboard.oversPerInnings;
+
+  if (scoreboard.status === "completed") {
+    return { innings: 1, over: 1 };
+  }
+
+  const currentInnings = scoreboard.currentInnings;
+  const currentLegal = scoreboard.legalBalls;
+
+  if (currentLegal === 0) {
+    return { innings: currentInnings, over: 1 };
+  }
+
+  // Exact over break (e.g. 6 legal balls): next over (over 2) has NOT started yet.
+  if (currentLegal % 6 === 0) {
+    const completedOvers = currentLegal / 6;
+    if (completedOvers >= maxOvers) {
+      return currentInnings === 1
+        ? { innings: 2, over: 1 }
+        : { innings: 2, over: maxOvers };
+    }
+    return { innings: currentInnings, over: completedOvers + 1 };
+  }
+
+  // Mid-over: suggest the next unstarted over (or Inn 2 Ov 1 if in final over of Inn 1).
+  const activeOver = Math.floor(currentLegal / 6) + 1;
+  if (activeOver >= maxOvers) {
+    return currentInnings === 1
+      ? { innings: 2, over: 1 }
+      : { innings: 2, over: maxOvers };
+  }
+  return { innings: currentInnings, over: activeOver + 1 };
 }
 
 export function PredictPanel({
@@ -31,19 +71,13 @@ export function PredictPanel({
   token,
   user,
   leaderboard,
+  leaderboardLoading = false,
   onRefreshLeaderboard,
   onRequireAuth,
 }: Props) {
-  const defaultInnings = scoreboard?.currentInnings ?? 1;
-  const currentLegal = scoreboard?.legalBalls ?? 0;
   const maxOvers = scoreboard?.oversPerInnings ?? 6;
-  // Default to the next unstarted over (including Over 1 of Innings 2 if Inn 1 is in its last over)
-  const currentOverInInn = Math.floor(currentLegal / 6) + 1;
-  const nextInningsNeeded = defaultInnings === 1 && currentOverInInn >= maxOvers;
-  const suggestedInnings = nextInningsNeeded ? 2 : defaultInnings;
-  const suggestedOver = nextInningsNeeded
-    ? 1
-    : Math.min(maxOvers, currentOverInInn + (currentLegal > 0 ? 1 : 0));
+  const { innings: suggestedInnings, over: suggestedOver } =
+    getSuggestedTarget(scoreboard);
 
   const [innings, setInnings] = useState(suggestedInnings);
   const [over, setOver] = useState(suggestedOver);
@@ -168,13 +202,14 @@ export function PredictPanel({
           </label>
         </div>
 
-        <div className="mt-3 grid grid-cols-3 gap-2">
+        <div role="group" aria-label="Runs bucket" className="mt-3 grid grid-cols-3 gap-2">
           {BUCKETS.map((b) => {
             const active = bucket === b.value;
             return (
               <button
                 key={b.value}
                 type="button"
+                aria-pressed={active}
                 onClick={() => setBucket(b.value)}
                 className={`rounded-xl border px-2 py-2.5 text-center transition-all ${
                   active
@@ -204,6 +239,7 @@ export function PredictPanel({
 
         {feedback && (
           <div
+            role={feedback.kind === "err" ? "alert" : "status"}
             className={`mt-3 rounded-lg border px-3 py-2 text-xs ${
               feedback.kind === "ok"
                 ? "border-turf-500/30 bg-turf-500/10 text-turf-300"
@@ -278,10 +314,14 @@ export function PredictPanel({
       {/* Leaderboard */}
       <div className="rounded-xl border border-pitch-700/70 bg-pitch-900 p-4">
         <div className="flex items-center gap-2">
-          <Trophy className="h-4 w-4 text-gold-400" />
+          <Trophy className="h-4 w-4 text-gold-400" aria-hidden="true" />
           <h3 className="text-sm font-semibold text-white">Live Leaderboard</h3>
         </div>
-        {leaderboard.length === 0 ? (
+        {leaderboardLoading && leaderboard.length === 0 ? (
+          <p className="mt-3 text-center text-xs text-slate-400 py-4">
+            Loading leaderboard...
+          </p>
+        ) : leaderboard.length === 0 ? (
           <p className="mt-3 text-center text-xs text-slate-500 py-4">
             No predictions yet — be the first to climb the board!
           </p>

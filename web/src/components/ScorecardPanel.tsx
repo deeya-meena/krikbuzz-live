@@ -1,4 +1,5 @@
-import type { InningsSummary, Scoreboard } from "../types";
+import type { InningsHighlightSummary, InningsSummary, Scoreboard } from "../types";
+import { InningsSummaryCard } from "./InningsSummaryCard";
 
 function InningsTable({ inn }: { inn: InningsSummary }) {
   return (
@@ -128,7 +129,13 @@ function InningsTable({ inn }: { inn: InningsSummary }) {
   );
 }
 
-export function ScorecardPanel({ scoreboard }: { scoreboard: Scoreboard | null }) {
+export function ScorecardPanel({
+  scoreboard,
+  inningsSummaries = [],
+}: {
+  scoreboard: Scoreboard | null;
+  inningsSummaries?: InningsHighlightSummary[];
+}) {
   if (!scoreboard) {
     return (
       <div className="rounded-xl border border-pitch-800 bg-pitch-900 p-6 text-center text-sm text-slate-400">
@@ -137,8 +144,18 @@ export function ScorecardPanel({ scoreboard }: { scoreboard: Scoreboard | null }
     );
   }
 
+  const orderedSummaries = [...inningsSummaries].sort(
+    (a, b) => b.innings - a.innings
+  );
+
   return (
     <div className="space-y-4">
+      {orderedSummaries.map((summary) => (
+        <InningsSummaryCard
+          key={`${summary.cycle}-${summary.innings}`}
+          summary={summary}
+        />
+      ))}
       {scoreboard.innings2 && <InningsTable inn={scoreboard.innings2} />}
       <InningsTable inn={scoreboard.innings1} />
     </div>

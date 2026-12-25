@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   BarChart3,
+  Bell,
+  BellOff,
   LogOut,
   MessageSquare,
   Radio,
@@ -16,12 +18,14 @@ import { AskAiPanel } from "./components/AskAiPanel";
 import { AuthModal } from "./components/AuthModal";
 import { ChatPanel } from "./components/ChatPanel";
 import { CommentaryFeed } from "./components/CommentaryFeed";
+import { InningsSummaryCard } from "./components/InningsSummaryCard";
 import { PredictPanel } from "./components/PredictPanel";
 import { ScoreboardHero } from "./components/ScoreboardHero";
 import { ScorecardPanel } from "./components/ScorecardPanel";
 import type {
   Ball,
   ChatMessage,
+  InningsHighlightSummary,
   LeaderboardEntry,
   MatchSummary,
   Scoreboard,
@@ -32,6 +36,91 @@ type MainTab = "commentary" | "scorecard" | "predict" | "chat" | "ask";
 
 const TOKEN_KEY = "krikbuzz_jwt";
 const USER_KEY = "krikbuzz_user";
+const NOTIFY_KEY = "krikbuzz_notify_wickets";
+
+interface OfflineSnapshot {
+  scoreboard: Scoreboard;
+  inningsSummaries: InningsHighlightSummary[];
+  savedAt: string;
+}
+
+function offlineCacheKey(matchId: string): string {
+  return `krikbuzz_offline_sb_${matchId}`;
+}
+
+function saveOfflineSnapshot(
+  matchId: string,
+  scoreboard: Scoreboard,
+  inningsSummaries: InningsHighlightSummary[]
+): void {
+  try {
+    const snap: OfflineSnapshot = {
+      scoreboard,
+      inningsSummaries,
+      savedAt: new Date().toISOString(),
+    };
+    localStorage.setItem(offlineCacheKey(matchId), JSON.stringify(snap));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+function loadOfflineSnapshot(matchId: string): OfflineSnapshot | null {
+  try {
+    const raw = localStorage.getItem(offlineCacheKey(matchId));
+    return raw ? (JSON.parse(raw) as OfflineSnapshot) : null;
+  } catch {
+    return null;
+  }
+}
+
+function readNotifyPref(): boolean {
+  try {
+    return (
+      typeof Notification !== "undefined" &&
+      Notification.permission === "granted" &&
+      localStorage.getItem(NOTIFY_KEY) === "true"
+    );
+  } catch {
+    return false;
+  }
+}
+
+async function triggerWicketNotification(
+  matchTitle: string,
+  ball: Ball,
+  scoreboard: Scoreboard
+): Promise<void> {
+  if (typeof Notification === "undefined" || Notification.permission !== "granted") {
+    return;
+  }
+  const title = `WICKET! ${scoreboard.battingTeam} ${scoreboard.runs}/${scoreboard.wickets} (${scoreboard.overs})`;
+  const body = `${ball.dismissedBatter ?? ball.batter} out (${ball.wicketType ?? "wicket"}) off ${ball.bowler} — ${matchTitle}`;
+
+  try {
+    if ("serviceWorker" in navigator) {
+      const reg = await navigator.serviceWorker.ready;
+      await reg.showNotification(title, {
+        body,
+        icon: "/icon.svg",
+        tag: `wicket-${ball.matchId}-${ball.seq}`,
+      });
+      return;
+    }
+  } catch {
+    // fall back to window Notification below
+  }
+
+  try {
+    new Notification(title, {
+      body,
+      icon: "/icon.svg",
+      tag: `wicket-${ball.matchId}-${ball.seq}`,
+    });
+  } catch {
+    // ignore notification errors in restricted contexts
+  }
+}
 
 function readStoredUser(): User | null {
   try {
@@ -64,17 +153,46 @@ export default function App() {
   const [latestBall, setLatestBall] = useState<Ball | null>(null);
   const [leaderboard, setLeaderboard] = useState<LeaderboardEntry[]>([]);
   const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
+  const [inningsSummaries, setInningsSummaries] = useState<
+    InningsHighlightSummary[]
+  >([]);
 
   const [wsStatus, setWsStatus] = useState<"connecting" | "live" | "reconnecting">(
     "connecting"
   );
+  const [isOffline, setIsOffline] = useState<boolean>(
+    typeof navigator !== "undefined" ? !navigator.onLine : false
+  );
+  const [offlineSavedAt, setOfflineSavedAt] = useState<string | null>(null);
+  const [notifyWickets, setNotifyWickets] = useState<boolean>(() => readNotifyPref());
+  const [notifyHint, setNotifyHint] = useState<string | null>(null);
   const [lastSeq, setLastSeq] = useState<number>(0);
   const [tab, setTab] = useState<MainTab>("commentary");
   const [sideTab, setSideTab] = useState<"predict" | "chat" | "ask">("predict");
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [matchError, setMatchError] = useState<string | null>(null);
+  const [matchLoading, setMatchLoading] = useState<boolean>(true);
+  const [reloadNonce, setReloadNonce] = useState<number>(0);
 
   const lastSeqRef = useRef<number>(0);
   lastSeqRef.current = lastSeq;
+  const notifyWicketsRef = useRef<boolean>(notifyWickets);
+  notifyWicketsRef.current = notifyWickets;
+  const lastNotifiedWicketSeqRef = useRef<number>(0);
+  const summariesRef = useRef<InningsHighlightSummary[]>(inningsSummaries);
+  summariesRef.current = inningsSummaries;
+  const activeMatchTitleRef = useRef<string>("Krikbuzz Live");
+
+  useEffect(() => {
+    const onOnline = () => setIsOffline(false);
+    const onOffline = () => setIsOffline(true);
+    window.addEventListener("online", onOnline);
+    window.addEventListener("offline", onOffline);
+    return () => {
+      window.removeEventListener("online", onOnline);
+      window.removeEventListener("offline", onOffline);
+    };
+  }, []);
 
   // Restore and verify authenticated session from localStorage on load
   useEffect(() => {
@@ -192,9 +310,14 @@ export default function App() {
     setLatestBall(null);
     setChatMessages([]);
     setLeaderboard([]);
+    setInningsSummaries([]);
     setScoreboard(null);
+    setOfflineSavedAt(null);
+    setMatchError(null);
+    setMatchLoading(true);
     setLastSeq(0);
     lastSeqRef.current = 0;
+    lastNotifiedWicketSeqRef.current = 0;
     setWsStatus("connecting");
 
     const connectWs = (since: number) => {
@@ -219,6 +342,7 @@ export default function App() {
             commentary?: string;
             aiCommentary?: boolean;
             message?: ChatMessage;
+            summary?: InningsHighlightSummary;
           };
 
           if (msg.type === "ball" && msg.ball) {
@@ -236,6 +360,27 @@ export default function App() {
             if (msg.scoreboard) {
               const sb = msg.scoreboard;
               setScoreboard(sb);
+              setOfflineSavedAt(null);
+              const nextSummaries = summariesRef.current.filter(
+                (s) => s.cycle === sb.cycle
+              );
+              if (nextSummaries.length !== summariesRef.current.length) {
+                setInningsSummaries(nextSummaries);
+              }
+              saveOfflineSnapshot(activeMatchId, sb, nextSummaries);
+
+              if (
+                notifyWicketsRef.current &&
+                incoming.isWicket &&
+                incoming.seq > lastNotifiedWicketSeqRef.current
+              ) {
+                lastNotifiedWicketSeqRef.current = incoming.seq;
+                void triggerWicketNotification(
+                  activeMatchTitleRef.current,
+                  incoming,
+                  sb
+                );
+              }
               setMatches((prev) =>
                 prev.map((m) =>
                   m.id === activeMatchId
@@ -279,6 +424,15 @@ export default function App() {
               if (prev.some((c) => c.id === incomingChat.id)) return prev;
               return [...prev, incomingChat];
             });
+          } else if (msg.type === "innings_summary" && msg.summary) {
+            const summary = msg.summary;
+            setInningsSummaries((prev) => {
+              const filtered = prev.filter(
+                (s) => !(s.cycle === summary.cycle && s.innings === summary.innings)
+              );
+              const next = [...filtered, summary];
+              return next;
+            });
           } else if (msg.type === "leaderboard_updated") {
             void refreshLeaderboard(activeMatchId);
           }
@@ -309,16 +463,38 @@ export default function App() {
           api.getChat(activeMatchId),
         ]);
         if (cancelled) return;
+        const summaries = matchData.inningsSummaries ?? [];
         setScoreboard(matchData.scoreboard);
+        setInningsSummaries(summaries);
+        setOfflineSavedAt(null);
+        saveOfflineSnapshot(activeMatchId, matchData.scoreboard, summaries);
         setLeaderboard(lbData.leaderboard);
         setChatMessages(chatData.messages);
+        setMatchError(null);
 
         // Fetch recent balls starting from tail for fast initial render, then stream live
         const startSince = Math.max(0, matchData.scoreboard.lastSeq - 30);
         connectWs(startSince);
-      } catch {
+      } catch (err) {
         if (!cancelled) {
+          const cached = loadOfflineSnapshot(activeMatchId);
+          if (cached) {
+            setScoreboard(cached.scoreboard);
+            setInningsSummaries(cached.inningsSummaries);
+            setOfflineSavedAt(cached.savedAt);
+          }
+          setMatchError(
+            cached
+              ? "Offline — showing your saved scorecard snapshot."
+              : err instanceof ApiError
+              ? err.message
+              : "Failed to load match details. Retrying via live stream..."
+          );
           connectWs(0);
+        }
+      } finally {
+        if (!cancelled) {
+          setMatchLoading(false);
         }
       }
     };
@@ -331,7 +507,7 @@ export default function App() {
       if (replayRefreshTimer !== null) window.clearTimeout(replayRefreshTimer);
       ws?.close();
     };
-  }, [activeMatchId, refreshLeaderboard, refreshScoreboard]);
+  }, [activeMatchId, reloadNonce, refreshLeaderboard, refreshScoreboard]);
 
   const activeMatch =
     matches.find((m) => m.id === activeMatchId) ??
@@ -369,6 +545,48 @@ export default function App() {
         : null,
     } as MatchSummary);
 
+  activeMatchTitleRef.current = activeMatch.title;
+
+  async function handleToggleWicketNotifications() {
+    setNotifyHint(null);
+    if (typeof Notification === "undefined") {
+      setNotifyHint("Browser notifications are not supported on this device.");
+      return;
+    }
+
+    if (notifyWickets) {
+      setNotifyWickets(false);
+      try {
+        localStorage.setItem(NOTIFY_KEY, "false");
+      } catch {
+        // ignore
+      }
+      return;
+    }
+
+    let perm = Notification.permission;
+    if (perm === "default") {
+      try {
+        perm = await Notification.requestPermission();
+      } catch {
+        perm = "denied";
+      }
+    }
+
+    if (perm === "granted") {
+      setNotifyWickets(true);
+      lastNotifiedWicketSeqRef.current = lastSeqRef.current;
+      try {
+        localStorage.setItem(NOTIFY_KEY, "true");
+      } catch {
+        // ignore
+      }
+    } else {
+      setNotifyWickets(false);
+      setNotifyHint("Notification permission blocked in browser settings.");
+    }
+  }
+
   function handleAuthSuccess(newToken: string, newUser: User) {
     try {
       localStorage.setItem(TOKEN_KEY, newToken);
@@ -393,6 +611,12 @@ export default function App() {
 
   return (
     <div className="min-h-screen flex flex-col">
+      <a
+        href="#main-content"
+        className="sr-only focus:not-sr-only focus:fixed focus:top-2 focus:left-2 focus:z-50 focus:rounded-lg focus:bg-turf-500 focus:px-3 focus:py-2 focus:text-xs focus:font-bold focus:text-pitch-950"
+      >
+        Skip to match centre
+      </a>
       {/* Top Broadcast Header */}
       <header className="sticky top-0 z-30 border-b border-pitch-800/90 bg-pitch-950/85 backdrop-blur-xl">
         <div className="mx-auto flex max-w-6xl items-center justify-between gap-3 px-4 py-3">
@@ -444,6 +668,33 @@ export default function App() {
               {lastSeq > 0 && <span className="opacity-80">#{lastSeq}</span>}
             </div>
 
+            <button
+              type="button"
+              onClick={() => void handleToggleWicketNotifications()}
+              aria-pressed={notifyWickets}
+              aria-label={
+                notifyWickets
+                  ? "Disable wicket notifications"
+                  : "Enable wicket notifications"
+              }
+              title={
+                notifyWickets
+                  ? "Wicket alerts ON (click to mute)"
+                  : "Get browser alerts for wickets"
+              }
+              className={`rounded-lg border p-1.5 transition-colors ${
+                notifyWickets
+                  ? "border-turf-500/45 bg-turf-500/15 text-turf-400"
+                  : "border-pitch-700 bg-pitch-900 text-slate-400 hover:text-white hover:border-pitch-600"
+              }`}
+            >
+              {notifyWickets ? (
+                <Bell className="h-3.5 w-3.5" aria-hidden="true" />
+              ) : (
+                <BellOff className="h-3.5 w-3.5" aria-hidden="true" />
+              )}
+            </button>
+
             {user ? (
               <div className="flex items-center gap-1.5">
                 <div className="flex items-center gap-1.5 rounded-full border border-pitch-700 bg-pitch-900 px-2.5 py-1 text-xs">
@@ -466,8 +717,9 @@ export default function App() {
                   onClick={handleLogout}
                   className="rounded-lg border border-pitch-700 bg-pitch-900 p-1.5 text-slate-400 hover:text-white hover:border-pitch-600 transition-colors"
                   title="Log out"
+                  aria-label="Log out"
                 >
-                  <LogOut className="h-3.5 w-3.5" />
+                  <LogOut className="h-3.5 w-3.5" aria-hidden="true" />
                 </button>
               </div>
             ) : (
@@ -484,16 +736,61 @@ export default function App() {
       </header>
 
       {/* Main Content */}
-      <main className="mx-auto w-full max-w-6xl flex-1 px-4 py-4 space-y-4 pb-20 lg:pb-8">
-        {loadError && (
-          <div className="rounded-xl border border-flare-500/40 bg-flare-500/10 px-4 py-3 text-xs text-flare-300">
-            {loadError}
+      <main id="main-content" className="mx-auto w-full max-w-6xl flex-1 px-4 py-4 space-y-4 pb-20 lg:pb-8">
+        {(isOffline || offlineSavedAt) && (
+          <div
+            role="status"
+            className="flex items-center gap-2 rounded-xl border border-gold-500/35 bg-gold-500/10 px-4 py-2 text-xs text-gold-300"
+          >
+            <WifiOff className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            <span>
+              {offlineSavedAt
+                ? `Offline mode — showing saved scorecard from ${new Date(
+                    offlineSavedAt
+                  ).toLocaleTimeString([], {
+                    hour: "2-digit",
+                    minute: "2-digit",
+                  })}.`
+                : "You are offline — showing cached scorecard until connection returns."}
+            </span>
+          </div>
+        )}
+
+        {notifyHint && (
+          <div
+            role="status"
+            className="rounded-xl border border-pitch-700 bg-pitch-900 px-4 py-2 text-xs text-slate-300"
+          >
+            {notifyHint}
+          </div>
+        )}
+
+        {(loadError || matchError) && !offlineSavedAt && (
+          <div
+            role="alert"
+            className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-flare-500/40 bg-flare-500/10 px-4 py-3 text-xs text-flare-300"
+          >
+            <span>{loadError ?? matchError}</span>
+            <button
+              type="button"
+              onClick={() => {
+                void refreshMatches();
+                setReloadNonce((n) => n + 1);
+              }}
+              className="rounded-lg border border-flare-500/40 bg-flare-500/15 px-2.5 py-1 font-semibold text-flare-200 hover:bg-flare-500/25 transition-colors"
+            >
+              Retry
+            </button>
           </div>
         )}
 
         {/* Match Selector Strip */}
         {matches.length > 0 && (
-          <div className="flex gap-2.5 overflow-x-auto pb-1">
+          <div
+            role="group"
+            aria-label="Select match"
+            className="flex gap-2.5 overflow-x-auto pb-1"
+          >
             {matches.map((m) => {
               const selected = m.id === activeMatchId;
               const isUpcoming = m.status === "upcoming";
@@ -510,6 +807,7 @@ export default function App() {
                 <button
                   key={m.id}
                   type="button"
+                  aria-pressed={selected}
                   onClick={() => setActiveMatchId(m.id)}
                   className={`flex items-center gap-3 shrink-0 rounded-xl border px-3.5 py-2 text-left transition-all ${
                     selected
@@ -552,6 +850,7 @@ export default function App() {
           match={activeMatch}
           scoreboard={scoreboard}
           latestBall={latestBall}
+          loading={matchLoading}
         />
 
         {/* Admin Simulator Bar (only for admin role) */}
@@ -572,21 +871,35 @@ export default function App() {
           {/* Primary Column (Commentary / Scorecard on desktop, all tabs on mobile) */}
           <div className="lg:col-span-7 space-y-3">
             {/* Desktop primary switcher */}
-            <div className="hidden lg:inline-flex rounded-xl border border-pitch-800 bg-pitch-900 p-1 text-xs font-semibold">
+            <div
+              role="tablist"
+              aria-label="Match view"
+              className="hidden lg:inline-flex rounded-xl border border-pitch-800 bg-pitch-900 p-1 text-xs font-semibold"
+              onKeyDown={(e) => {
+                if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
+                  e.preventDefault();
+                  setTab((prev) => (prev === "scorecard" ? "commentary" : "scorecard"));
+                }
+              }}
+            >
               <button
                 type="button"
+                role="tab"
+                aria-selected={tab !== "scorecard"}
                 onClick={() => setTab("commentary")}
                 className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 transition-colors ${
-                  tab === "commentary" || (tab !== "scorecard")
+                  tab === "commentary" || tab !== "scorecard"
                     ? "bg-pitch-800 text-white"
                     : "text-slate-400 hover:text-white"
                 }`}
               >
-                <Radio className="h-3.5 w-3.5 text-turf-400" />
+                <Radio className="h-3.5 w-3.5 text-turf-400" aria-hidden="true" />
                 Live Commentary
               </button>
               <button
                 type="button"
+                role="tab"
+                aria-selected={tab === "scorecard"}
                 onClick={() => setTab("scorecard")}
                 className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 transition-colors ${
                   tab === "scorecard"
@@ -594,7 +907,7 @@ export default function App() {
                     : "text-slate-400 hover:text-white"
                 }`}
               >
-                <BarChart3 className="h-3.5 w-3.5 text-gold-400" />
+                <BarChart3 className="h-3.5 w-3.5 text-gold-400" aria-hidden="true" />
                 Scorecard
               </button>
             </div>
@@ -602,9 +915,25 @@ export default function App() {
             {/* Mobile panel content */}
             <div className="lg:hidden">
               {tab === "commentary" && (
-                <CommentaryFeed balls={balls} latestSeq={latestBall?.seq ?? null} />
+                <div className="space-y-3">
+                  {inningsSummaries.length > 0 && (
+                    <InningsSummaryCard
+                      summary={inningsSummaries[inningsSummaries.length - 1]}
+                    />
+                  )}
+                  <CommentaryFeed
+                    balls={balls}
+                    latestSeq={latestBall?.seq ?? null}
+                    loading={matchLoading}
+                  />
+                </div>
               )}
-              {tab === "scorecard" && <ScorecardPanel scoreboard={scoreboard} />}
+              {tab === "scorecard" && (
+                <ScorecardPanel
+                  scoreboard={scoreboard}
+                  inningsSummaries={inningsSummaries}
+                />
+              )}
               {tab === "predict" && (
                 <PredictPanel
                   matchId={activeMatchId}
@@ -612,6 +941,7 @@ export default function App() {
                   token={token}
                   user={user}
                   leaderboard={leaderboard}
+                  leaderboardLoading={matchLoading}
                   onRefreshLeaderboard={() => void refreshLeaderboard(activeMatchId)}
                   onRequireAuth={() => setShowAuth(true)}
                 />
@@ -620,6 +950,7 @@ export default function App() {
                 <ChatPanel
                   matchId={activeMatchId}
                   messages={chatMessages}
+                  loading={matchLoading}
                   token={token}
                   user={user}
                   onRequireAuth={() => setShowAuth(true)}
@@ -631,18 +962,52 @@ export default function App() {
             {/* Desktop primary content */}
             <div className="hidden lg:block">
               {tab === "scorecard" ? (
-                <ScorecardPanel scoreboard={scoreboard} />
+                <ScorecardPanel
+                  scoreboard={scoreboard}
+                  inningsSummaries={inningsSummaries}
+                />
               ) : (
-                <CommentaryFeed balls={balls} latestSeq={latestBall?.seq ?? null} />
+                <div className="space-y-3">
+                  {inningsSummaries.length > 0 && (
+                    <InningsSummaryCard
+                      summary={inningsSummaries[inningsSummaries.length - 1]}
+                    />
+                  )}
+                  <CommentaryFeed
+                    balls={balls}
+                    latestSeq={latestBall?.seq ?? null}
+                    loading={matchLoading}
+                  />
+                </div>
               )}
             </div>
           </div>
 
           {/* Desktop Right Engagement Rail */}
-          <aside className="hidden lg:block lg:col-span-5 space-y-3 sticky top-20">
-            <div className="grid grid-cols-3 rounded-xl border border-pitch-800 bg-pitch-900 p-1 text-xs font-semibold">
+          <aside
+            aria-label="Predictions, chat and AI"
+            className="hidden lg:block lg:col-span-5 space-y-3 sticky top-20"
+          >
+            <div
+              role="tablist"
+              aria-label="Engagement panels"
+              className="grid grid-cols-3 rounded-xl border border-pitch-800 bg-pitch-900 p-1 text-xs font-semibold"
+              onKeyDown={(e) => {
+                const order = ["predict", "chat", "ask"] as const;
+                const idx = order.indexOf(sideTab);
+                if (e.key === "ArrowRight") {
+                  e.preventDefault();
+                  setSideTab(order[(idx + 1) % order.length]);
+                } else if (e.key === "ArrowLeft") {
+                  e.preventDefault();
+                  setSideTab(order[(idx - 1 + order.length) % order.length]);
+                }
+              }}
+            >
               <button
                 type="button"
+                role="tab"
+                aria-selected={sideTab === "predict"}
                 onClick={() => setSideTab("predict")}
                 className={`inline-flex items-center justify-center gap-1.5 rounded-lg py-2 transition-colors ${
                   sideTab === "predict"
@@ -650,11 +1015,13 @@ export default function App() {
                     : "text-slate-400 hover:text-white"
                 }`}
               >
-                <Trophy className="h-3.5 w-3.5" />
+                <Trophy className="h-3.5 w-3.5" aria-hidden="true" />
                 Predict
               </button>
               <button
                 type="button"
+                role="tab"
+                aria-selected={sideTab === "chat"}
                 onClick={() => setSideTab("chat")}
                 className={`inline-flex items-center justify-center gap-1.5 rounded-lg py-2 transition-colors ${
                   sideTab === "chat"
@@ -662,11 +1029,13 @@ export default function App() {
                     : "text-slate-400 hover:text-white"
                 }`}
               >
-                <MessageSquare className="h-3.5 w-3.5" />
+                <MessageSquare className="h-3.5 w-3.5" aria-hidden="true" />
                 Chat
               </button>
               <button
                 type="button"
+                role="tab"
+                aria-selected={sideTab === "ask"}
                 onClick={() => setSideTab("ask")}
                 className={`inline-flex items-center justify-center gap-1.5 rounded-lg py-2 transition-colors ${
                   sideTab === "ask"
@@ -674,7 +1043,7 @@ export default function App() {
                     : "text-slate-400 hover:text-white"
                 }`}
               >
-                <Sparkles className="h-3.5 w-3.5" />
+                <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
                 Ask AI
               </button>
             </div>
@@ -686,6 +1055,7 @@ export default function App() {
                 token={token}
                 user={user}
                 leaderboard={leaderboard}
+                leaderboardLoading={matchLoading}
                 onRefreshLeaderboard={() => void refreshLeaderboard(activeMatchId)}
                 onRequireAuth={() => setShowAuth(true)}
               />
@@ -694,6 +1064,7 @@ export default function App() {
               <ChatPanel
                 matchId={activeMatchId}
                 messages={chatMessages}
+                loading={matchLoading}
                 token={token}
                 user={user}
                 onRequireAuth={() => setShowAuth(true)}
@@ -705,7 +1076,10 @@ export default function App() {
       </main>
 
       {/* Mobile Bottom Navigation */}
-      <nav className="lg:hidden fixed bottom-0 inset-x-0 z-30 border-t border-pitch-800 bg-pitch-950/95 backdrop-blur-xl">
+      <nav
+        aria-label="Match centre navigation"
+        className="lg:hidden fixed bottom-0 inset-x-0 z-30 border-t border-pitch-800 bg-pitch-950/95 backdrop-blur-xl"
+      >
         <div className="grid grid-cols-5 px-1 py-1.5">
           {(
             [
@@ -721,12 +1095,13 @@ export default function App() {
               <button
                 key={id}
                 type="button"
+                aria-current={active ? "page" : undefined}
                 onClick={() => setTab(id)}
                 className={`flex flex-col items-center justify-center gap-0.5 rounded-xl py-1.5 text-[10px] font-semibold transition-colors ${
                   active ? "text-turf-400" : "text-slate-400"
                 }`}
               >
-                <Icon className={`h-4 w-4 ${active ? "scale-110" : ""}`} />
+                <Icon className={`h-4 w-4 ${active ? "scale-110" : ""}`} aria-hidden="true" />
                 <span>{label}</span>
               </button>
             );
